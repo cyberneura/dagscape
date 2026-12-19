@@ -6,7 +6,21 @@ libgit2, so it runs natively on Apple Silicon (and Windows).
 
 Website: https://www.cyberneura.com/app/dagscape
 
-![Dagscape](docs/screenshot.png)
+![Moving between branches and tags in git/git and opening the diff of a file](docs/images/demo.gif)
+
+## What it can do
+
+**[See every feature with screenshots →](docs/features.md)**
+
+- **Every branch and tag in one graph.** Local and remote branches, tags and HEAD, from the start. git/git (86,000+
+  commits) opens in under a second.
+- **Read a commit**: message, parents, changed files with +/- counts, renames, and the diff of each file.
+- **See inside a submodule update**: both commits, the commits in between and the diff, and open the submodule in
+  its own window.
+- **Preview images, video, audio and PDFs** in a commit, old and new side by side.
+- **Search** by subject, author, hash or branch name, and jump from the sidebar.
+- **Open a commit, branch or file on GitHub** from the right-click menu.
+- **Follows your work**: reloads when you commit or check out. It only reads the repository.
 
 ## Features
 
