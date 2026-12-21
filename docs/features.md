@@ -89,3 +89,9 @@ dagscape ~/src/repo   # another repository
 ```
 
 Each call opens a new window.
+
+## Update from the menu
+
+**Dagscape → Check for Updates…** (on Windows, **Help → Check for Updates…**) looks for a newer release on GitHub.
+If there is one, it asks before it downloads, installs it and restarts Dagscape with the same repository. Dagscape
+does not check by itself, and it connects to GitHub only when you choose this item.

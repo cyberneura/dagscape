@@ -224,13 +224,19 @@ jobs:
           # 署名は下記ステップで Developer ID + 公証 (notarization)。ローカルビルドは
           # tauri.conf.json の signingIdentity "-" で ad-hoc、CI は APPLE_SIGNING_IDENTITY が
           # それを上書きする (tauri-cli の優先順位: env > config)。
+          #
+          # tauri.release.conf.json は Check for Updates 用の成果物 (.app.tar.gz / setup.exe の
+          # .sig) を有効にする。tauri.conf.json に書かないのは、秘密鍵の無いローカルの
+          # `pnpm tauri build` が失敗するようになるから。macOS で app を明示するのは、
+          # `--bundles dmg` だけだと .app.tar.gz が作られない (updater の対象は app で、dmg ではない) から。
           - platform: macos-latest
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin --bundles dmg
+            args: --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.release.conf.json
           # Windows は署名なしの NSIS インストーラー (.exe) のみ。MSI は作らない。
+          # updater は同じ setup.exe をダウンロードして実行する。
           - platform: windows-latest
             rust-targets: ''
-            args: --bundles nsis
+            args: --bundles nsis --config src-tauri/tauri.release.conf.json
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 60
 
@@ -275,6 +281,26 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # 更新用の署名鍵 (`pnpm tauri signer generate` で作ったもの。Apple の証明書とは別)。
+      # 無くてもビルドは公開鍵の検証で落ちるが、原因が分かるメッセージで先に止める。
+      # 秘密鍵をなくすと、配布済みのアプリへ更新を配れなくなる (公開鍵がアプリに焼き込まれている)。
+      - name: Check updater signing secrets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          missing=()
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${missing[*]}. Check for Updates needs every release signed with the updater key."
+            exit 1
+          fi
 
       # 署名・公証の Secret が 1 つでも欠けていると、tauri-action には空文字が渡るだけで
       # ビルドは通ってしまう (ad-hoc 署名や公証なしの成果物ができる)。publish ジョブは
@@ -335,6 +361,30 @@ jobs:
           }
           rm "$RUNNER_TEMP/certificate.p12"
 
+      # tauri-action は draft かどうかを見ずに tag_name だけで Release を選ぶ。plan の後に同じ version が
+      # 公開された run (失敗ジョブの再実行など) だと、公開済みの dmg と更新ファイルを上書きし、配布中の
+      # latest.json の署名と本体が食い違う。アップロードの直前にもう一度確かめる
+      - name: Refuse to upload into a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          status=$(gh api "repos/${GH_REPO}/releases/tags/v${VERSION}" \
+            --silent --include 2>/dev/null | head -n 1 | awk '{print $2}' || true)
+          case "$status" in
+            404) echo "v${VERSION} is not published yet." ;;
+            200)
+              echo "::error::v${VERSION} is already published; not uploading into it"
+              exit 1
+              ;;
+            *)
+              echo "::error::could not tell whether v${VERSION} is published (HTTP ${status:-none}). Not guessing."
+              exit 1
+              ;;
+          esac
+
       # tauri.conf.json の version から v<version> タグの Release を作成し、
       # ビルド成果物をアップロードする。並列 matrix の片方だけで公開状態に
       # ならないよう draft で作成し、全プラットフォーム成功後に publish ジョブで公開する。
@@ -354,6 +404,8 @@ jobs:
           APPLE_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ matrix.platform == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           # tauri CLI を直接叩き、package.json の "tauri" スクリプトを迂回する。
           # スクリプト側に `APPLE_SIGNING_IDENTITY='...' tauri` のようなインライン
@@ -363,6 +415,8 @@ jobs:
           releaseName: Dagscape v__VERSION__
           releaseDraft: true
           prerelease: false
+          # latest.json は publish ジョブで作る (scripts/make-latest-json.sh にその理由)
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       # dmg を公証しないと、ダウンロードした dmg が Gatekeeper の検査 (spctl --type open) で
@@ -458,10 +512,103 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Check for Updates は releases/latest/download/latest.json を読む。公開前の draft に
+      # 置いておけば、公開と同時に新しい version が見える。
+      - name: Attach latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          # $(...) の中の関数でも失敗で止める (bash は既定でコマンド置換の中の -e を外す)
+          shopt -s inherit_errexit
+          # draft にはまだ tag が無いので releases/tags/... では引けない。一覧から探す
+          ids=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+            --jq ".[] | select(.draft and .tag_name == \"v${VERSION}\") | .id")
+          if [ "$(echo "$ids" | grep -c .)" -ne 1 ]; then
+            echo "::error::expected exactly one draft release for v${VERSION}, found: ${ids:-none}"
+            exit 1
+          fi
+          RELEASE_ID="$ids"
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+
+          # 末尾の名前を持つ asset とその .sig がちょうど 1 組あることを確かめ、両方を asset と同じ
+          # 名前で落とす (make-latest-json.sh は隣の <名前>.sig を読み、本体ごと検証する)
+          mkdir -p "$RUNNER_TEMP/updater"
+          download() {
+            local name="$1" id
+            id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' "$RUNNER_TEMP/assets.json")
+            if [ -z "$id" ]; then
+              echo "::error::no asset named ${name}; was the updater key set?" >&2
+              return 1
+            fi
+            # gh api は HTTP エラーでも本文を stdout に書くので、失敗を必ず止める
+            gh api -H "Accept: application/octet-stream" "repos/${GH_REPO}/releases/assets/${id}" \
+              > "$RUNNER_TEMP/updater/${name}" || return 1
+          }
+          fetch_update() {
+            local suffix="$1" names count
+            names=$(jq -r --arg s "$suffix" '.[] | select(.name | endswith($s)) | .name' "$RUNNER_TEMP/assets.json")
+            count=$(echo "$names" | grep -c . || true)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::expected exactly one asset ending in ${suffix}, found ${count}: ${names}" >&2
+              return 1
+            fi
+            download "$names" || return 1
+            download "${names}.sig" || return 1
+            echo "$RUNNER_TEMP/updater/${names}"
+          }
+          mac_update=$(fetch_update ".app.tar.gz")
+          win_update=$(fetch_update "_${VERSION}_x64-setup.exe")
+
+          # 署名を tauri.conf.json の pubkey で検証してから書く (秘密鍵との取り違えはビルドでは警告だけ)
+          bash scripts/make-latest-json.sh "$VERSION" \
+            "https://github.com/${GH_REPO}/releases/download/v${VERSION}" \
+            src-tauri/tauri.conf.json "$mac_update" "$win_update" > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json"
+
+          # 公開済みの Release の asset は書き換えない (手で公開された場合など)
+          draft=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '.draft')
+          if [ "$draft" != "true" ]; then
+            echo "::error::release ${RELEASE_ID} is no longer a draft; not attaching latest.json"
+            exit 1
+          fi
+          # 失敗した run の再実行で前の latest.json が残っていれば置き換える
+          for id in $(jq -r '.[] | select(.name == "latest.json") | .id' "$RUNNER_TEMP/assets.json"); do
+            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+          done
+          gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=latest.json" \
+            -H "Content-Type: application/json" --input "$RUNNER_TEMP/latest.json" --jq '.browser_download_url'
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          gh release edit "v${VERSION}" --draft=false --latest
+          # Check for Updates は releases/latest を読む。古い version の draft を後から公開した時に
+          # Latest を付け替えると、新しい版の利用者には何も出ず、間の版の利用者は古い版へ誘導される
+          # 404 (まだ Release が無い) 以外で取れなかった時は止める。比べずに Latest を付けると逆戻りしうる
+          if latest=$(gh api "repos/${GH_REPO}/releases/latest" --jq '.tag_name' 2> "$RUNNER_TEMP/latest.err"); then
+            :
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/latest.err"; then
+            latest=""
+          else
+            cat "$RUNNER_TEMP/latest.err" >&2
+            echo "::error::could not read the current Latest release. Not guessing."
+            exit 1
+          fi
+          make_latest=true
+          if [ -n "$latest" ] && [ "$latest" != "v${VERSION}" ]; then
+            newest=$(printf '%s\n%s\n' "${latest#v}" "$VERSION" | sort -V | tail -n 1)
+            if [ "$newest" != "$VERSION" ]; then
+              echo "::warning::${latest} is newer than v${VERSION}; publishing without marking it Latest"
+              make_latest=false
+            fi
+          fi
+          gh release edit "v${VERSION}" --draft=false --latest="$make_latest"

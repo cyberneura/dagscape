@@ -36,6 +36,7 @@ dagscape/
     ├── repo.rs                    # git2: refs, revwalk, rows, commit detail, file diff, search
     ├── github.rs                  # Remote URL (https / ssh / scp-like) → GitHub web URL
     ├── graph.rs                   # Lane layout (pure, unit-tested, no git dependency)
+    ├── update.rs                  # Check for Updates… (tauri-plugin-updater, all in Rust)
     └── watcher.rs                 # notify watcher on .git → "repo-changed" event
 ```
 
@@ -148,12 +149,50 @@ the licenses in either mode.
 
 Launch with a repository from the shell: `src-tauri/target/debug/bundle/macos/Dagscape.app/Contents/MacOS/dagscape /path/to/repo`.
 
+## Updates
+
+Check for Updates… (macOS app menu under About; Help on Windows) is the only check: there is no
+automatic one. `update.rs` does it all in Rust, so the webview has no updater permission: it reads
+`plugins.updater.endpoints` in `tauri.conf.json` (`releases/latest/download/latest.json`), asks
+"Install and Restart / Later", downloads with the progress in the menu item's own label (disabled
+while it runs), verifies against `plugins.updater.pubkey`, then on macOS starts the new version on
+the open repository with `cli::launch_app` and exits (`AppHandle::restart()` would reuse the original
+arguments, so `dagscape A` followed by opening B came back on A; with nothing open it still restarts).
+On Windows the plugin runs the NSIS installer, which restarts the app with the original arguments
+(the plugin does not let them be replaced), and exits the process. The dialogs get the main window as parent: without one, rfd shows a
+`CFUserNotification` system alert that is not tied to the window (and can open on another display).
+
+Only release builds make the signed update files: `src-tauri/tauri.release.conf.json` (passed with
+`--config` in CI) turns on `bundle.createUpdaterArtifacts`. It stays out of `tauri.conf.json`
+because the bundler then requires `TAURI_SIGNING_PRIVATE_KEY`, and local builds would fail. On macOS
+the update file is `Dagscape.app.tar.gz`, made only when the `app` bundle is in `--bundles`
+(`--bundles dmg` alone makes none). A `pubkey` that is not a key at all fails the build, but a valid
+key that does not match `TAURI_SIGNING_PRIVATE_KEY` is only a warning: the publish job's check (below)
+is what stops such a release. The check times out after 30 s and the download after 15 min (the plugin
+has no timeout of its own, and a stalled connection would leave the menu item disabled).
+
+To try it locally, generate a throwaway key (`pnpm tauri signer generate --ci -p <pw> -w <file>`),
+build the new version with `TAURI_SIGNING_PRIVATE_KEY=<file>` and a `--config` file that sets that
+key's `pubkey`, and the old one with a lower `version`, an `http://127.0.0.1:<port>/latest.json`
+endpoint and `dangerousInsecureTransportProtocol: true`. Serve `latest.json` from
+`scripts/make-latest-json.sh` and the `.app.tar.gz`.
+
 ## Release
 
 Same scheme as `ytyng/arcvault`: `.github/workflows/release.yml` runs on every push to `main`,
 reads the version from `src-tauri/tauri.conf.json`, and releases only if `v<version>` is not a
 published Release yet (test → build matrix macOS universal dmg / Windows NSIS → publish). macOS
-builds need the `APPLE_*` repository secrets (Developer ID certificate + notarization). The
+builds need the `APPLE_*` repository secrets (Developer ID certificate + notarization); both
+platforms need `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the updater key,
+kept in 1Password: losing it means installed apps can no longer be updated). tauri-action's own
+`latest.json` is off (`includeUpdaterJson: false`): both matrix legs read, extend and re-upload it
+without a lock, so one platform can vanish. The publish job instead downloads the draft's update files
+and `.sig`s, and `scripts/make-latest-json.sh` verifies every signature against `plugins.updater.pubkey`
+(key id, Ed25519 over the file, trusted comment) before writing it; then it is attached and the Release
+published. Publishing marks the Release Latest only when no newer version is Latest already, since
+Check for Updates follows `releases/latest`. Because tauri-action picks a Release by tag without
+looking at `draft`, the build job refuses to upload when `v<version>` is already published (a re-run
+of an old failed job would otherwise overwrite a published dmg and update files). The
 Homebrew cask lives in `cyberneura/homebrew-tap` and updates itself from the latest Release.
 
 ## Third-party licenses
@@ -167,6 +206,9 @@ upstream. **Re-run it and commit the result whenever a dependency is added or up
 frontend starts importing a package it did not bundle before** (e.g. a plugin used only from Rust); the
 tests in `notices_tests.rs` and the CI `--check` fail otherwise. A new `-sys` crate, an unknown
 virtual module, or a version bump of a vendored package stops the script until it is checked.
+cargo-about resolves all targets together and can list a crate that no single target ships
+(`zip` is Windows-only for the updater, its `nix` dependency Unix-only); the script drops crates
+that the per-target `cargo metadata` walk does not reach.
 
 ## macOS app icon
 

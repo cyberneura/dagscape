@@ -4,9 +4,10 @@ mod graph;
 #[cfg(test)]
 mod notices_tests;
 mod repo;
+mod update;
 mod watcher;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -74,6 +75,13 @@ fn summarize(repo: &git2::Repository, graph: &Graph, include_remotes: bool, star
 fn lock_session(state: &AppState) -> std::sync::MutexGuard<'_, Option<Session>> {
     // 中で panic することは無いので poison は無視して続ける
     state.session.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 開いているリポジトリを、open_repo / `dagscape <path>` で開き直せるパスで返す
+pub(crate) fn open_repo_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    let state = app.try_state::<AppState>()?;
+    let guard = lock_session(&state);
+    guard.as_ref().map(|session| repo::display_path(&session.repo))
 }
 
 #[tauri::command]
@@ -369,7 +377,7 @@ const MENU_RELOAD: &str = "reload-repo";
 const MENU_FIND: &str = "find";
 
 /// 既定メニューの File に Open / Reload / Find を足す。File が無いプラットフォームでは先頭に File を作る。
-/// Third-Party Licenses は macOS ではアプリメニューの About の直下、ほかでは Help の About の直下。
+/// Check for Updates… と Third-Party Licenses は macOS ではアプリメニューの About の直下、ほかでは Help の About の後。
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Repository…", true, Some("CmdOrCtrl+O"))?;
     let reload = MenuItem::with_id(app, MENU_RELOAD, "Reload", true, Some("CmdOrCtrl+R"))?;
@@ -394,6 +402,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     }
 
     let licenses = MenuItem::with_id(app, LICENSES_ID, "Third-Party Licenses", true, None::<&str>)?;
+    let check_updates = update::menu_item(app)?;
     #[cfg(target_os = "macos")]
     {
         let install = MenuItem::with_id(
@@ -406,9 +415,10 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         // Menu::default はアプリメニューを先頭に置き、その 0 番目が About
         if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu().cloned()) {
             replace_about(app, &app_menu)?;
-            app_menu.insert(&licenses, 1)?;
-            app_menu.insert(&PredefinedMenuItem::separator(app)?, 2)?;
-            app_menu.insert(&install, 3)?;
+            app_menu.insert(&check_updates, 1)?;
+            app_menu.insert(&licenses, 2)?;
+            app_menu.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+            app_menu.insert(&install, 4)?;
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -416,11 +426,12 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         match menu.get(tauri::menu::HELP_SUBMENU_ID).and_then(|item| item.as_submenu().cloned()) {
             Some(help) => {
                 replace_about(app, &help)?;
-                help.append(&licenses)?
+                help.append(&licenses)?;
+                help.append(&check_updates)?
             }
             None => {
                 let about = PredefinedMenuItem::about(app, None, Some(about_metadata(app)))?;
-                menu.append(&Submenu::with_items(app, "Help", true, &[&about, &licenses])?)?
+                menu.append(&Submenu::with_items(app, "Help", true, &[&about, &licenses, &check_updates])?)?
             }
         }
     }
@@ -446,12 +457,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if matches!(id, MENU_OPEN | MENU_RELOAD | MENU_FIND) {
                 let _ = app.emit("menu", id.to_string());
+            } else if id == update::MENU_ID {
+                update::check(app);
             } else if id == LICENSES_ID {
                 // メニューのハンドラーからウインドウを作ると Windows でデッドロックするので別スレッドで
                 let app = app.clone();
