@@ -155,9 +155,11 @@ Check for Updates… (macOS app menu under About; Help on Windows) is the only c
 automatic one. `update.rs` does it all in Rust, so the webview has no updater permission: it reads
 `plugins.updater.endpoints` in `tauri.conf.json` (`releases/latest/download/latest.json`), asks
 "Install and Restart / Later", downloads with the progress in the menu item's own label (disabled
-while it runs), verifies against `plugins.updater.pubkey` and calls `AppHandle::restart()` (same
-arguments, so the same repository). On Windows the plugin runs the NSIS installer, which restarts
-the app, and exits the process. The dialogs get the main window as parent: without one, rfd shows a
+while it runs), verifies against `plugins.updater.pubkey`, then on macOS starts the new version on
+the open repository with `cli::launch_app` and exits (`AppHandle::restart()` would reuse the original
+arguments, so `dagscape A` followed by opening B came back on A; with nothing open it still restarts).
+On Windows the plugin runs the NSIS installer, which restarts the app with the original arguments
+(the plugin does not let them be replaced), and exits the process. The dialogs get the main window as parent: without one, rfd shows a
 `CFUserNotification` system alert that is not tied to the window (and can open on another display).
 
 Only release builds make the signed update files: `src-tauri/tauri.release.conf.json` (passed with
