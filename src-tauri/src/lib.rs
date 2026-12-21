@@ -7,7 +7,7 @@ mod repo;
 mod update;
 mod watcher;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -75,6 +75,13 @@ fn summarize(repo: &git2::Repository, graph: &Graph, include_remotes: bool, star
 fn lock_session(state: &AppState) -> std::sync::MutexGuard<'_, Option<Session>> {
     // 中で panic することは無いので poison は無視して続ける
     state.session.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 開いているリポジトリを、open_repo / `dagscape <path>` で開き直せるパスで返す
+pub(crate) fn open_repo_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    let state = app.try_state::<AppState>()?;
+    let guard = lock_session(&state);
+    guard.as_ref().map(|session| repo::display_path(&session.repo))
 }
 
 #[tauri::command]

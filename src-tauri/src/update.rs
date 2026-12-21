@@ -130,5 +130,15 @@ async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .await
         .map_err(|e| format!("Could not install Dagscape {}: {e}", update.version))?;
 
+    // restart() は起動時の引数で起動し直す。`dagscape A` で起動した後に B を開いていると A に戻るので、
+    // 開いているリポジトリで新しいプロセスを起こしてから終わる。Windows はプラグインが起動時の引数で
+    // インストーラーに起動し直させる (引数は差し替えられない) のでここには来ない
+    #[cfg(target_os = "macos")]
+    if let Some(path) = crate::open_repo_path(app) {
+        if crate::cli::launch_app(&path).is_ok() {
+            app.exit(0);
+            return Ok(());
+        }
+    }
     app.restart();
 }
