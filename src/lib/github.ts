@@ -49,7 +49,7 @@ export class GitHub {
     return `${this.defaultWeb}/blob/${oid}/${encodePath(path)}${line ? `#L${line}` : ""}`;
   }
 
-  // GitHub はコミット画面の各ファイルに diff-<パスの SHA-256> のアンカーを付けている
+  // GitHub gives each file on the commit page an anchor diff-<SHA-256 of the path>
   async diffUrl(oid: string, path: string, line?: { side: "L" | "R"; no: number }): Promise<string | null> {
     const base = this.commitUrl(oid);
     if (!base) return null;
@@ -64,7 +64,7 @@ function encodePath(path: string): string {
 }
 
 async function sha256Hex(text: string): Promise<string | null> {
-  // crypto.subtle は secure context でしか使えない
+  // crypto.subtle is available only in a secure context
   if (!globalThis.crypto?.subtle) return null;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -75,12 +75,12 @@ export interface LinkItem {
   url: string | null | Promise<string | null>;
 }
 
-// popup() は表示した時点で resolve するので、選ばれる前に close() すると action が届かない。
-// 次に開く時に前のメニューを閉じて、Rust 側に残るのを 1 つまでにする
+// popup() resolves as soon as the menu is shown, so close() before a choice would lose the action.
+// Close the previous menu when the next one opens, so at most one stays on the Rust side
 let lastMenu: Menu | null = null;
 
-// URL が 1 つも無ければ webview 既定のメニューに任せる。
-// 既定のメニューを置き換えると Copy が消えるので、文字列を選択中なら足す
+// With no URL at all, leave it to the webview's default menu.
+// Replacing the default menu loses Copy, so add it when text is selected
 export async function showLinkMenu(e: MouseEvent, items: LinkItem[]): Promise<void> {
   const links = items.filter((i) => i.url !== null);
   if (links.length === 0) return;

@@ -1,13 +1,13 @@
-# cargo-about の設定。scripts/generate-third-party-notices.sh が読む。
+# cargo-about configuration, read by scripts/generate-third-party-notices.sh.
 #
-# 配布物に入る crate だけを対象にする: ビルド時・テスト時だけの依存と、配布しない
-# ターゲット (Linux) にしか入らない crate は除く。配布しているのは macOS の universal dmg
-# (aarch64 + x86_64) と Windows の NSIS インストーラー (x86_64) で、どちらも既定の feature
-# (.github/workflows/release.yml)。
+# Covers only the crates that ship: build-time and test-time dependencies, and crates that only
+# go into targets we do not ship (Linux), are left out. What ships is the macOS universal dmg
+# (aarch64 + x86_64) and the Windows NSIS installer (x86_64), both with the default features
+# (.github/workflows/release.yml).
 #
-# dagscape 自身を `[private] ignore` で落とさないのは、publish = false の package を全部
-# 落とすので、vendored やフォークした第三者の crate まで黙って消えるから。自分の crate は
-# 生成スクリプトが workspace_members の名前で落とす。
+# dagscape itself is not dropped with `[private] ignore`, because that drops every package with
+# publish = false, so vendored or forked third-party crates would silently disappear too. The
+# generator script drops our own crate by its name in workspace_members.
 accepted = [
     "MIT",
     "Apache-2.0",

@@ -8,12 +8,14 @@ use tauri_plugin_updater::UpdaterExt;
 
 pub const MENU_ID: &str = "check-for-updates";
 const IDLE_LABEL: &str = "Check for Updates…";
-// プラグインの既定はタイムアウト無しで、接続が止まるとメニューが無効のまま戻らない。reqwest の
-// タイムアウトは本文を読み終えるまでの全体に掛かるので、ダウンロードは遅い回線でも終わる長さにする
+// The plugin has no timeout by default, so a stalled connection leaves the menu disabled for good.
+// reqwest's timeout covers the whole request until the body is read, so the download one is long
+// enough to finish on a slow line
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// メニュー項目を進捗表示に兼用する。ダウンロード中に画面に出るものが他に無く、無効にしておけば二重に始まらない
+/// The menu item doubles as the progress display: nothing else is on screen during the download,
+/// and keeping it disabled stops a second run from starting
 struct UpdateMenu<R: Runtime> {
     item: MenuItem<R>,
     busy: AtomicBool,
@@ -26,8 +28,8 @@ impl<R: Runtime> UpdateMenu<R> {
     }
 }
 
-/// 親を付けないと macOS では CFUserNotification のシステムのアラートになり、Dagscape のウインドウと
-/// 無関係な位置 (別のディスプレイのこともある) に出る。シートにしてどのウインドウの話かを分かるようにする
+/// Without a parent, macOS shows a CFUserNotification system alert at a place unrelated to the
+/// Dagscape window (sometimes on another display). A sheet makes clear which window it is about
 fn message<R: Runtime>(app: &AppHandle<R>, text: String) -> MessageDialogBuilder<R> {
     let builder = app.dialog().message(text);
     match app.get_webview_window("main") {
@@ -49,7 +51,7 @@ pub fn check<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<UpdateMenu<R>>() else {
         return;
     };
-    // 無効にする前に積まれたクリックで二重に走らないように
+    // Clicks queued before the item was disabled must not start a second run
     if state.busy.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -110,8 +112,8 @@ async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     state.show("Downloading Update…", false);
     let mut received: u64 = 0;
     let mut shown_percent = None;
-    // Windows ではここから戻らない。プラグインが NSIS インストーラーを起動して (終わると Dagscape を
-    // 起動し直す) プロセスを終了する
+    // On Windows this does not return: the plugin starts the NSIS installer (which relaunches
+    // Dagscape when it is done) and exits the process
     update
         .download_and_install(
             |chunk, total| {
@@ -130,9 +132,10 @@ async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .await
         .map_err(|e| format!("Could not install Dagscape {}: {e}", update.version))?;
 
-    // restart() は起動時の引数で起動し直す。`dagscape A` で起動した後に B を開いていると A に戻るので、
-    // 開いているリポジトリで新しいプロセスを起こしてから終わる。Windows はプラグインが起動時の引数で
-    // インストーラーに起動し直させる (引数は差し替えられない) のでここには来ない
+    // restart() relaunches with the launch arguments, so after `dagscape A` and then opening B it
+    // would go back to A. Start a new process on the open repository, then exit. On Windows the
+    // plugin has the installer relaunch with the launch arguments (they cannot be replaced), so it
+    // never gets here
     #[cfg(target_os = "macos")]
     if let Some(path) = crate::open_repo_path(app) {
         if crate::cli::launch_app(&path).is_ok() {

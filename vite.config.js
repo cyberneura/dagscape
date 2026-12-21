@@ -1,15 +1,15 @@
 import { defineConfig } from "vite";
 import { sveltekit } from "@sveltejs/kit/vite";
 import tailwindcss from "@tailwindcss/vite";
-// @ts-expect-error node の型定義を入れていない
+// @ts-expect-error the Node type definitions are not installed
 import { writeFileSync } from "node:fs";
 
 // @ts-expect-error process is a nodejs global
 const bundledModulesOut = process.env.DAGSCAPE_BUNDLED_MODULES_OUT;
 
-// scripts/generate-third-party-notices.sh が DAGSCAPE_BUNDLED_MODULES_OUT を付けて build し、
-// web view の bundle に実際に入ったモジュールを読む (package.json の依存とは一致しないため)。
-// 配布されるのは client の出力だけで、SSR の出力は prerender にしか使わない
+// scripts/generate-third-party-notices.sh builds with DAGSCAPE_BUNDLED_MODULES_OUT set and reads
+// the modules that actually went into the web view bundle (they do not match package.json's
+// dependencies). Only the client output ships; the SSR output is used for prerendering only
 /** @returns {import("vite").Plugin} */
 function listBundledModules() {
   /** @type {Set<string>} */

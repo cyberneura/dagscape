@@ -1,12 +1,12 @@
-//! コミット列 (子→親の順) からレーン配置を計算する。
+//! Lane layout for a sequence of commits (children before parents).
 //!
-//! git には依存させず、ID は `Copy + Eq` なら何でもよい (テストでは整数を使う)。
-//! 1 行 = 1 コミット。各行は「その行と次の行の間の線分」を持つので、
-//! 表示側は可視範囲の前後 1 行だけ取れば線が途切れない。
+//! Independent of git: an ID can be anything `Copy + Eq` (the tests use integers).
+//! One row = one commit. Each row holds the segments between itself and the next row, so the
+//! view only needs one extra row before and after the visible range to draw unbroken lines.
 
 use serde::Serialize;
 
-/// 行 r と行 r+1 の間の線分。`from` は行 r でのレーン、`to` は行 r+1 でのレーン。
+/// A segment between row r and row r+1. `from` is the lane in row r, `to` the lane in row r+1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Segment {
     pub from: u16,
@@ -22,7 +22,7 @@ pub struct Layout {
 }
 
 pub struct LayoutBuilder<T> {
-    /// 各レーンが次に受け取る予定のコミットと色。None は空きレーン。
+    /// The commit each lane will receive next, and its color. None is a free lane.
     active: Vec<Option<(T, u16)>>,
     rows: Vec<Layout>,
     next_color: u16,
@@ -45,7 +45,7 @@ impl<T: Copy + Eq> LayoutBuilder<T> {
         }
     }
 
-    /// コミットを 1 つ追加する。親より先に子を渡すこと (topological order)。
+    /// Adds one commit. Pass children before their parents (topological order).
     pub fn push(&mut self, id: T, parents: &[T]) {
         let matches: Vec<usize> = self
             .active
@@ -65,7 +65,8 @@ impl<T: Copy + Eq> LayoutBuilder<T> {
             }
         };
 
-        // このコミットに合流する他のレーンは、前の行の線分の終点をこのコミットの位置へ曲げる
+        // Other lanes that wait for this commit merge into it: bend the ends of their segments in
+        // the previous row to this commit's lane
         if let Some(prev) = self.rows.last_mut() {
             for seg in prev.segments.iter_mut() {
                 let to = seg.to as usize;
@@ -81,10 +82,11 @@ impl<T: Copy + Eq> LayoutBuilder<T> {
         }
 
         let mut segments = Vec::new();
-        // この行で新設したレーンは fork の線で始まるので、縦線 (通過線) は描かない
+        // Lanes created in this row start with a fork line, so they get no vertical (pass-through)
+        // line
         let mut created = Vec::new();
         match parents.first() {
-            // 第一親は自分のレーンをそのまま引き継ぐ (直線で続く)
+            // The first parent keeps this lane (the line continues straight)
             Some(&first_parent) => self.active[lane] = Some((first_parent, color)),
             None => self.active[lane] = None,
         }
@@ -136,12 +138,12 @@ impl<T: Copy + Eq> LayoutBuilder<T> {
         });
     }
 
-    /// (各行の配置, 使ったレーン数の最大)
+    /// (layout of each row, largest number of lanes used)
     pub fn finish(self) -> (Vec<Layout>, usize) {
         (self.rows, self.max_lanes)
     }
 
-    /// 一番左の空きレーンを返す。無ければ右に増やす (グラフを詰めて描くため)。
+    /// Returns the leftmost free lane, or adds one on the right (to keep the graph narrow).
     fn alloc_lane(&mut self) -> usize {
         if let Some(i) = self.active.iter().position(|slot| slot.is_none()) {
             return i;
@@ -194,11 +196,12 @@ mod tests {
         let (rows, max_lanes) = b.finish();
         assert_eq!(max_lanes, 2);
         assert_eq!((rows[0].lane, rows[0].color), (0, 0));
-        // 新設した lane 1 は fork の線 (0→1) で始まり、縦線 1→1 は無い
+        // The new lane 1 starts with the fork line (0→1); there is no vertical 1→1
         assert_eq!(sorted(rows[0].segments.clone()), vec![seg(0, 0, 0), seg(0, 1, 1)]);
         assert_eq!((rows[1].lane, rows[1].color), (0, 0));
         assert_eq!(sorted(rows[1].segments.clone()), vec![seg(0, 0, 0), seg(1, 1, 1)]);
-        // C は lane 1 にいて、その親 A は lane 0 でも待たれているので A の行で lane 0 に合流する
+        // C is in lane 1, and its parent A is also awaited by lane 0, so lane 1 merges into lane 0
+        // at A's row
         assert_eq!((rows[2].lane, rows[2].color), (1, 1));
         assert_eq!(sorted(rows[2].segments.clone()), vec![seg(0, 0, 0), seg(1, 0, 1)]);
         assert_eq!((rows[3].lane, rows[3].color), (0, 0));
@@ -207,7 +210,7 @@ mod tests {
 
     #[test]
     fn second_parent_already_waited_by_another_lane_gets_a_direct_edge() {
-        // 2 つの頭: X -> A, M -> (B, A), B -> A
+        // Two heads: X -> A, M -> (B, A), B -> A
         let mut b = LayoutBuilder::new();
         b.push(20, &[1]);
         b.push(10, &[2, 1]);
@@ -215,17 +218,18 @@ mod tests {
         b.push(1, &[]);
         let (rows, max_lanes) = b.finish();
         assert_eq!(max_lanes, 2);
-        // M は lane 1。第二親 A は lane 0 が待っているので lane 1 -> lane 0 の線が即座に出る
+        // M is in lane 1. Its second parent A is awaited by lane 0, so a line from lane 1 to lane 0
+        // starts right away
         assert_eq!(rows[1].lane, 1);
         assert_eq!(sorted(rows[1].segments.clone()), vec![seg(0, 0, 0), seg(1, 0, 0), seg(1, 1, 1)]);
-        // A の行で lane 1 が lane 0 へ合流する
+        // Lane 1 merges into lane 0 at A's row
         assert_eq!(sorted(rows[2].segments.clone()), vec![seg(0, 0, 0), seg(1, 0, 1)]);
         assert_eq!(rows[3].lane, 0);
     }
 
     #[test]
     fn freed_lane_is_reused_from_the_left() {
-        // 3 本に広がって 1 本目と 2 本目が閉じた後、新しい頭は lane 0 を再利用する
+        // It spreads to 3 lanes; after the first and second close, a new head reuses lane 0
         let mut b = LayoutBuilder::new();
         b.push(30, &[1, 2, 3]);
         b.push(1, &[]);
@@ -250,7 +254,7 @@ mod tests {
         b.push(1, &[]);
         let (rows, _) = b.finish();
         assert_eq!(sorted(rows[0].segments.clone()), vec![seg(0, 0, 0), seg(0, 1, 1), seg(0, 2, 2)]);
-        // 次の行では lane 1 / 2 が普通の通過線になる
+        // In the next row, lanes 1 / 2 become ordinary pass-through lines
         assert_eq!(sorted(rows[1].segments.clone()), vec![seg(1, 1, 1), seg(2, 2, 2)]);
     }
 

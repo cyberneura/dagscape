@@ -1,5 +1,5 @@
-//! `dagscape` コマンド (メニューの Install Command Line Tools… が置く /usr/local/bin の symlink)。
-//! コマンドを置くのは macOS だけで、ほかのプラットフォームで使うのは --license の表示だけ。
+//! The `dagscape` command (the /usr/local/bin symlink that the menu's Install Command Line Tools…
+//! creates). The command is installed only on macOS; other platforms use only --license.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::io::Write;
@@ -22,8 +22,8 @@ Options:
 const LICENSE: &str = include_str!("../../LICENSE");
 const THIRD_PARTY_NOTICES: &str = include_str!("../../THIRD-PARTY-NOTICES.txt");
 
-/// アプリ自身の MIT と、同梱しているライブラリのライセンス。.app には LICENSE ファイルが
-/// 入らないので、アプリ自身の分も埋め込んで先頭に出す
+/// The app's own MIT license and the licenses of the bundled libraries. The .app has no LICENSE
+/// file, so the app's own one is embedded too and comes first
 pub fn license_text() -> String {
     format!(
         "Dagscape is licensed under the MIT License:\n\n{}\n\n{}",
@@ -40,7 +40,7 @@ enum Action {
     Open(Option<String>),
 }
 
-// args は argv[0] を含まない
+// args does not include argv[0]
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String> {
     let mut path = None;
     let mut options_ended = false;
@@ -65,8 +65,8 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Action, String>
     Ok(Action::Open(path))
 }
 
-/// `--license` だけで起動された時は本文を出し、終了コードを返す。GUI として起動された時
-/// (Finder からの起動や、パスを付けた起動) は None
+/// When started with just `--license`, prints the text and returns the exit code. None when started
+/// as the GUI (from Finder, or with a path)
 pub fn print_license_if_requested() -> Option<i32> {
     let mut args = std::env::args().skip(1);
     match (args.next().as_deref(), args.next()) {
@@ -75,8 +75,8 @@ pub fn print_license_if_requested() -> Option<i32> {
     }
 }
 
-// print! は書き込みに失敗すると panic するので、`| head` で閉じられた時 (BrokenPipe) を
-// 成功として扱えるよう結果を見る
+// print! panics when the write fails, so check the result to treat a pipe closed by `| head`
+// (BrokenPipe) as success
 fn write_stdout(text: &str) -> i32 {
     let mut stdout = std::io::stdout().lock();
     match stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()) {
@@ -89,9 +89,9 @@ fn write_stdout(text: &str) -> i32 {
     }
 }
 
-/// /usr/local/bin の symlink のように、symlink 経由で実行された時はコマンドラインから使われている。
-/// .app の実行ファイルをそのまま動かすと GUI がターミナルにぶら下がる (閉じると落ちる) ので、
-/// その時は LaunchServices (open) に起動させる
+/// Run through a symlink, like the one in /usr/local/bin, means use from the command line.
+/// Running the .app's executable directly would tie the GUI to the terminal (closing it kills the
+/// app), so in that case LaunchServices (open) starts it
 pub fn invoked_via_symlink() -> bool {
     std::env::current_exe()
         .and_then(|path| path.symlink_metadata())
@@ -99,7 +99,7 @@ pub fn invoked_via_symlink() -> bool {
         .unwrap_or(false)
 }
 
-/// 終了コードを返す
+/// Returns the exit code
 pub fn run_client() -> i32 {
     match parse_args(std::env::args().skip(1)) {
         Ok(Action::Help) => write_stdout(&format!("{USAGE}\n")),
@@ -119,20 +119,21 @@ pub fn run_client() -> i32 {
     }
 }
 
-// 起動されるアプリは cwd が / になるので、呼び出し元で絶対パスにしてから渡す
+// The launched app's cwd is /, so make the path absolute on the caller's side before passing it
 fn resolve_path(path: Option<&str>) -> Result<PathBuf, String> {
     let path = path.unwrap_or(".");
     std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
 }
 
-/// path を開いた新しいアプリのプロセスを起動する (`dagscape` コマンドと、サブモジュールを新しいウインドウで開く操作)
+/// Starts a new app process with path open (for the `dagscape` command and for opening a submodule
+/// in a new window)
 pub fn launch_app(path: &Path) -> Result<(), String> {
     let executable = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| format!("Failed to locate the application: {e}"))?;
 
     let Some(bundle) = app_bundle(&executable) else {
-        // 開発中のビルド (.app の外)
+        // Development build (outside a .app)
         Command::new(&executable)
             .arg(path)
             .stdin(Stdio::null())
@@ -143,8 +144,8 @@ pub fn launch_app(path: &Path) -> Result<(), String> {
         return Ok(());
     };
 
-    // 1 つのプロセスが開けるリポジトリは 1 つなので、起動済みでも -n で新しいプロセスにする
-    // (-n が無いと、open は起動済みのアプリを前面に出すだけで引数を渡さない)
+    // One process opens one repository, so -n starts a new process even if the app is running
+    // (without -n, open only brings the running app to the front and does not pass the arguments)
     let status = Command::new("/usr/bin/open")
         .arg("-n")
         .arg(bundle)
@@ -158,7 +159,7 @@ pub fn launch_app(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// <名前>.app/Contents/MacOS/<実行ファイル> の <名前>.app
+// The <name>.app of <name>.app/Contents/MacOS/<executable>
 fn app_bundle(executable: &Path) -> Option<PathBuf> {
     let macos = executable.parent()?;
     let contents = macos.parent()?;
@@ -169,14 +170,14 @@ fn app_bundle(executable: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
-/// メニューの Install Command Line Tools…。/usr/local/bin は root の持ち物のことが多いので、
-/// 書けなければ管理者のパスワードを尋ねて作る
+/// The menu's Install Command Line Tools…. /usr/local/bin is often owned by root, so if it is not
+/// writable, ask for the administrator password to create the link
 pub fn install() -> Result<String, String> {
     let executable = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| format!("Failed to locate the application: {e}"))?;
     let link = Path::new(CLI_LINK_PATH);
-    // 別のものを上書きしない (symlink なら、以前に作ったものとして張り替える)
+    // Do not overwrite something else (a symlink is taken as one made before and replaced)
     if let Ok(metadata) = link.symlink_metadata() {
         if !metadata.file_type().is_symlink() {
             return Err(format!("{CLI_LINK_PATH} already exists and is not a symlink."));
@@ -270,14 +271,14 @@ mod tests {
 
     #[test]
     fn install_script_quotes_paths_for_applescript_and_sh() {
-        // Arrange: パスに空白と引用符がある
+        // Arrange: the path has spaces and quotes
         let executable = Path::new("/Applications/My \"Git\" Tools's/Dagscape.app/Contents/MacOS/dagscape");
 
         // Act
         let script = install_script(executable);
         let escaped = applescript_escape(&script);
 
-        // Assert: AppleScript の文字列の中で、" と \ がそのまま終端や逃がしとして読まれない
+        // Assert: inside the AppleScript string, " and \ are not read as the end or as an escape
         assert_eq!(
             script,
             "mkdir -p '/usr/local/bin' && ln -sfn '/Applications/My \"Git\" Tools'\\''s/Dagscape.app/Contents/MacOS/dagscape' '/usr/local/bin/dagscape'"
@@ -287,7 +288,7 @@ mod tests {
 
     #[test]
     fn license_text_starts_with_dagscape_own_license() {
-        // .gitattributes で LF に固定してあるが、手元の checkout 設定によらず読めるようにする
+        // .gitattributes pins LF, but read it regardless of the local checkout settings
         let text = license_text().replace("\r\n", "\n");
         assert!(text.starts_with("Dagscape is licensed under the MIT License:\n\nMIT License"));
         assert!(text.contains("\nTHIRD-PARTY NOTICES\n"));
