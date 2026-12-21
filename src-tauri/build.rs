@@ -1,8 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
-    // About に出すビルド日時 (CYBERNEURA-DEV-1291、astragal / beckwell と同じ)。UTC で埋め込む。
-    // SOURCE_DATE_EPOCH があればそれを使う (再現可能なビルドの慣習)
+    // Build date shown in About (same as astragal / beckwell), embedded in UTC.
+    // SOURCE_DATE_EPOCH wins when set (the reproducible-builds convention)
     let epoch = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -14,13 +14,14 @@ fn main() {
         });
     println!("cargo:rustc-env=DAGSCAPE_BUILD_DATE={}", format_utc(epoch));
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
-    // tauri-build は設定ファイルなどにだけ rerun-if-changed を出すので、そのままだとソースだけを
-    // 変えたビルドで build.rs が再実行されず、古い日時が残る。存在しないパスを指定して毎回実行させる
+    // tauri-build emits rerun-if-changed only for the config files and the like, so a build that
+    // changes only the sources would not rerun build.rs and keep a stale date. A path that does not
+    // exist makes it run every time
     println!("cargo:rerun-if-changed=build-date.always-rerun");
     tauri_build::build()
 }
 
-// Unix 時刻を "YYYY-MM-DD HH:MM" (UTC) にする (日付の計算は Howard Hinnant の civil_from_days)
+// Unix time to "YYYY-MM-DD HH:MM" (UTC) (the date math is Howard Hinnant's civil_from_days)
 fn format_utc(epoch: u64) -> String {
     let days = (epoch / 86_400) as i64;
     let seconds = epoch % 86_400;

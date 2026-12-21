@@ -1,4 +1,4 @@
-//! git2 (libgit2) でリポジトリを読み、グラフ・コミット詳細・差分を組み立てる。
+//! Reads a repository with git2 (libgit2) and builds the graph, commit details and diffs.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -13,15 +13,15 @@ use crate::graph::{LayoutBuilder, Segment};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefKind {
-    /// detached HEAD の印
+    /// Marks a detached HEAD
     Head,
     Branch,
     Remote,
     Tag,
 }
 
-/// リモート上のブランチ。remote 種別の ref ならそれ自身、ローカルブランチなら upstream。
-/// リモート名に "/" が入り得るので、"origin/feature" を分けたものをここで持たせる
+/// The branch on the remote: the ref itself for a remote ref, the upstream for a local branch.
+/// A remote name may contain "/", so "origin/feature" is stored already split
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Tracking {
     pub remote: String,
@@ -49,7 +49,7 @@ pub struct RefInfo {
 #[derive(Clone, Debug, Serialize)]
 pub struct RemoteInfo {
     pub name: String,
-    /// GitHub のリモートなら https://host/owner/repo
+    /// https://host/owner/repo for a GitHub remote
     pub web_url: Option<String>,
 }
 
@@ -61,7 +61,7 @@ pub struct Row {
     pub summary: String,
     pub author: String,
     pub email: String,
-    /// author date (unix 秒)
+    /// author date (unix seconds)
     pub time: i64,
     pub parents: Vec<String>,
     pub lane: u16,
@@ -98,13 +98,13 @@ pub struct Signature {
 pub struct FileChange {
     pub path: String,
     pub old_path: Option<String>,
-    /// A / M / D / R / C / T のいずれか
+    /// One of A / M / D / R / C / T
     pub status: String,
     pub additions: usize,
     pub deletions: usize,
     pub binary: bool,
-    /// サブモジュール (gitlink)。差分は「Subproject commit <hash>」の 2 行にしかならないので、
-    /// フロントは get_submodule_change で中身を取りに行く
+    /// A submodule (gitlink). Its diff is only the two lines "Subproject commit <hash>", so the
+    /// frontend fetches the contents with get_submodule_change
     pub submodule: bool,
 }
 
@@ -117,7 +117,8 @@ pub struct CommitDetail {
     pub committer: Signature,
     pub message: String,
     pub files: Vec<FileChange>,
-    /// 差分が取れなかった理由 (partial clone で blob が無い等)。ヘッダとメッセージは出せるので別建て
+    /// Why the diff could not be read (e.g. a missing blob in a partial clone). Kept separate
+    /// because the header and message can still be shown
     pub diff_error: Option<String>,
 }
 
@@ -147,24 +148,26 @@ pub fn open(path: &Path) -> Result<Repository, String> {
         .map_err(|e| format!("Not a git repository: {} ({})", path.display(), e.message()))
 }
 
-/// 開いているリポジトリを、別スレッド用にもう 1 つのハンドルで開き直す。git_dir は `Repository::path()`
+/// Opens the open repository again as a second handle for another thread. git_dir is
+/// `Repository::path()`
 pub fn reopen(git_dir: &Path) -> Result<Repository, String> {
     Repository::open(git_dir)
         .or_else(|e| open_without_worktree(git_dir).ok_or(e))
         .map_err(|e| e.message().to_string())
 }
 
-/// 消されたサブモジュールが .git/modules に残したリポジトリは、core.worktree が無くなった作業ツリーを
-/// 指したままで、libgit2 は普通には開けない (作業ツリーの解決で失敗する)。履歴は読めるので、
-/// git dir そのものを渡された時に限り、作業ツリー無しで開く
+/// A repository that a removed submodule left in .git/modules still has core.worktree pointing at
+/// a work tree that no longer exists, and libgit2 cannot open it normally (resolving the work
+/// tree fails). Its history is readable, so open it without a work tree, but only when given the
+/// git dir itself
 fn open_without_worktree(git_dir: &Path) -> Option<Repository> {
     Repository::open_bare(git_dir).ok()
 }
 
-/// 表示用のパス。作業ツリーがあればその親、bare なら .git 自体。
+/// The path to show: the work tree (the parent of .git) if there is one, .git itself if bare.
 pub fn display_path(repo: &Repository) -> PathBuf {
     let path = repo.workdir().unwrap_or_else(|| repo.path());
-    // libgit2 は末尾に "/" を付けて返す
+    // libgit2 returns it with a trailing "/"
     PathBuf::from(path.to_string_lossy().trim_end_matches(['/', '\\']))
 }
 
@@ -201,7 +204,7 @@ pub fn load_graph(repo: &Repository, include_remotes: bool) -> Result<Graph, Str
         } else {
             continue;
         };
-        // コミット以外を指すタグ (blob / tree) は表示できないので飛ばす
+        // Skip tags that point at something other than a commit (blob / tree): they cannot be shown
         let Ok(commit) = reference.peel_to_commit() else { continue };
         let oid = commit.id();
         let is_head = kind == RefKind::Branch && head_branch.as_deref() == Some(full_name);
@@ -312,8 +315,9 @@ fn open_remotes(repo: &Repository) -> Vec<Remote<'_>> {
         .collect()
 }
 
-/// "refs/remotes/origin/x" のリモート上の名前。fetch refspec を逆に当てて求める。
-/// リモート名に "/" が入ることも、refspec で別の名前に写していることもあるので、名前を切り分けない
+/// The name on the remote of "refs/remotes/origin/x", found by applying the fetch refspec in
+/// reverse. A remote name may contain "/" and a refspec may map to a different name, so the
+/// name is not split by hand
 fn remote_branch_of(remotes: &[Remote<'_>], full_name: &str) -> Option<Tracking> {
     remotes.iter().find_map(|remote| {
         let spec = remote
@@ -327,10 +331,12 @@ fn remote_branch_of(remotes: &[Remote<'_>], full_name: &str) -> Option<Tracking>
     })
 }
 
-/// branch.<name>.remote / merge をそのまま読む。remote が "." (ローカルブランチを追跡) なら None。
-/// upstream を設定せずに push したブランチは、GitHub のリモートに同名のリモート追跡 ref が実在する時だけ
-/// (origin 優先) それとみなす。GitHub でないリモートを選んでもリンクを作れないので候補にしない。
-/// 実在を確かめずに同名を推測すると、未 push なら 404、別物の同名ブランチがあればそれを開いてしまう
+/// Reads branch.<name>.remote / merge as they are. None when remote is "." (tracking a local
+/// branch). A branch pushed without setting an upstream counts as tracking the remote-tracking
+/// ref of the same name only when that ref exists on a GitHub remote (origin first). A non-GitHub
+/// remote is not a candidate because no link can be made for it. Guessing the same name without
+/// checking that it exists gives a 404 when the branch is not pushed, or opens an unrelated
+/// branch that happens to have the same name
 fn upstream_of(repo: &Repository, remotes: &[Remote<'_>], full_name: &str) -> Option<Tracking> {
     let Ok(remote) = repo.branch_upstream_remote(full_name) else {
         let branch = full_name.strip_prefix("refs/heads/")?;
@@ -396,7 +402,7 @@ fn find_commit<'r>(repo: &'r Repository, oid: &str) -> Result<Commit<'r>, String
     repo.find_commit(oid).map_err(|e| e.message().to_string())
 }
 
-/// 第一親との差分。root コミットは空ツリーとの差分になる。
+/// The diff against the first parent. A root commit is diffed against the empty tree.
 fn diff_against_first_parent<'r>(
     repo: &'r Repository,
     commit: &Commit<'r>,
@@ -404,7 +410,8 @@ fn diff_against_first_parent<'r>(
 ) -> Result<git2::Diff<'r>, String> {
     let err = |e: git2::Error| e.message().to_string();
     let tree = commit.tree().map_err(err)?;
-    // 親が無い (root) のと、親が読めない (shallow clone の境界等) のは別。後者は空ツリーとの差分にしない
+    // No parent (root) and an unreadable parent (e.g. the edge of a shallow clone) are different.
+    // The latter is not diffed against the empty tree
     let parent_tree = if commit.parent_count() == 0 {
         None
     } else {
@@ -455,7 +462,8 @@ pub fn commit_detail(repo: &Repository, oid: &str) -> Result<CommitDetail, Strin
     };
 
     let count = diff.deltas().len();
-    // file_cb と line_cb の両方から同じ Vec を触るため RefCell。current は「今どの delta の行か」
+    // RefCell because both file_cb and line_cb touch the same Vec. `current` is the delta whose
+    // lines are being read
     let counts = RefCell::new(vec![(0usize, 0usize, false); count]);
     let current = Cell::new(usize::MAX);
     diff.foreach(
@@ -522,7 +530,8 @@ fn hunk_line(hunk: &git2::DiffHunk<'_>) -> DiffLine {
     }
 }
 
-/// 追加 / 削除 / 文脈の行。"\ No newline at end of file" 等は本文に混ぜないので None
+/// An added / removed / context line. None for "\ No newline at end of file" and the like,
+/// which are kept out of the body
 fn content_line(line: &git2::DiffLine<'_>) -> Option<DiffLine> {
     let kind = match line.origin() {
         '+' => "add",
@@ -548,11 +557,12 @@ pub fn file_diff(
 ) -> Result<FileDiff, String> {
     let commit = find_commit(repo, oid)?;
     let mut opts = DiffOptions::new();
-    // ファイル名をそのままパターンにすると "[ab].txt" のような名前が他のファイルにも一致する
+    // Using the file name as the pattern as is would let a name like "[ab].txt" match other
+    // files too
     opts.disable_pathspec_match(true);
     opts.pathspec(path);
-    // rename は旧パスの削除 + 新パスの追加として出てくるので、両方を pathspec に入れてから
-    // find_similar で 1 つの rename に畳む
+    // A rename comes out as a delete of the old path plus an add of the new path, so put both in
+    // the pathspec, then fold them into one rename with find_similar
     if let Some(old) = old_path {
         opts.pathspec(old);
     }
@@ -586,7 +596,8 @@ pub fn file_diff(
             }
         }),
     );
-    // コールバックが false を返して止めた (行数上限) 時だけ Err を許容する。blob 欠損等は返す
+    // Accept Err only when the callback stopped the walk by returning false (the line limit).
+    // Other errors, such as a missing blob, are returned
     if let Err(e) = result {
         if !truncated.get() {
             return Err(e.message().to_string());
@@ -601,10 +612,11 @@ pub fn file_diff(
     })
 }
 
-/// プレビューのために webview へ渡す blob の上限。画像・動画・PDF の実用的な大きさは入り、
-/// 巨大な成果物をうっかり選んでも IPC とメモリを食い潰さない値
+/// The largest blob passed to the webview for a preview. Large enough for images, videos and
+/// PDFs of practical size, small enough that picking a huge build artifact by mistake does not
+/// eat up IPC and memory
 pub const MAX_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
-/// 「このパスを足したコミット」を探す時にたどるコミット数の上限
+/// The most commits walked when looking for the commit that added this path
 const MAX_HISTORY_COMMITS: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize)]
@@ -617,19 +629,20 @@ pub struct BlobSide {
 pub struct CommitStamp {
     pub oid: String,
     pub short: String,
-    /// author の時刻 (一覧の DATE 列と同じ)
+    /// author time (same as the DATE column of the list)
     pub time: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct FileInfo {
-    /// このコミットでの blob。削除なら None
+    /// The blob in this commit. None if deleted
     pub new: Option<BlobSide>,
-    /// 第一親での blob (rename なら旧パス)。追加なら None
+    /// The blob in the first parent (the old path for a rename). None if added
     pub old: Option<BlobSide>,
-    /// このパスが最初に現れたコミット。たどる上限を超えた・親が読めない (shallow clone の境界) なら None
+    /// The commit where this path first appeared. None when the walk passes its limit or a parent
+    /// cannot be read (the edge of a shallow clone)
     pub added: Option<CommitStamp>,
-    /// このコミット (このファイルを変更した最新のコミット)
+    /// This commit (the latest commit that changed this file)
     pub modified: CommitStamp,
 }
 
@@ -642,7 +655,7 @@ fn stamp(commit: &Commit<'_>) -> CommitStamp {
     }
 }
 
-/// tree の中の path にある blob の id。無い・blob でない (サブモジュール等) なら None
+/// The id of the blob at path in tree. None if missing or not a blob (a submodule, etc.)
 fn blob_id_at(tree: &git2::Tree<'_>, path: &str) -> Option<Oid> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     (entry.kind() == Some(git2::ObjectType::Blob)).then(|| entry.id())
@@ -652,7 +665,7 @@ fn blob_side(repo: &Repository, tree: Option<&git2::Tree<'_>>, path: &str) -> Re
     let Some(id) = tree.and_then(|t| blob_id_at(t, path)) else {
         return Ok(None);
     };
-    // 中身を読まずに大きさだけ取る
+    // Get only the size without reading the contents
     let odb = repo.odb().map_err(|e| e.message().to_string())?;
     let (size, _) = odb.read_header(id).map_err(|e| e.message().to_string())?;
     Ok(Some(BlobSide {
@@ -669,10 +682,11 @@ fn first_parent_tree<'r>(commit: &Commit<'r>) -> Result<Option<git2::Tree<'r>>, 
     Ok(Some(commit.parent(0).map_err(err)?.tree().map_err(err)?))
 }
 
-/// start から祖先をたどり、path を持たない親しか無いコミット (= path を足したコミット) のうち
-/// 最も古いものを返す。path を持つコミットだけを進むので、たどる範囲はそのファイルの生存期間に限られる。
-/// 親が読めない (shallow clone の境界) 時は、境界のコミットを「足した」と取り違えないよう None。
-/// should_stop が true を返したら (別のファイルが選ばれた) Err で打ち切る
+/// Walks back from start and returns the oldest commit whose parents all lack path (= the
+/// commit that added path). It only steps through commits that have path, so the walk stays
+/// within the file's lifetime. When a parent cannot be read (the edge of a shallow clone),
+/// returns None so the boundary commit is not mistaken for the one that added the file.
+/// Stops with Err when should_stop returns true (another file was selected)
 fn introduced_by<'r>(
     repo: &'r Repository,
     start: Commit<'r>,
@@ -710,7 +724,8 @@ fn introduced_by<'r>(
     Ok(oldest)
 }
 
-/// 差分ペインの上に出すファイルの情報: 両側の大きさ、足されたコミット、このコミット。
+/// File info shown above the diff pane: the size on both sides, the commit that added it, and
+/// this commit.
 pub fn file_info(
     repo: &Repository,
     oid: &str,
@@ -724,7 +739,7 @@ pub fn file_info(
     let old_path = old_path.unwrap_or(path);
     let new = blob_side(repo, Some(&tree), path)?;
     let old = blob_side(repo, parent_tree.as_ref(), old_path)?;
-    // 削除されたファイルは、親から旧パスでさかのぼる
+    // A deleted file is traced back from the parent, by its old path
     let added = if new.is_some() {
         introduced_by(repo, commit.clone(), path, should_stop)?
     } else if old.is_some() {
@@ -740,7 +755,8 @@ pub fn file_info(
     })
 }
 
-/// プレビュー用に blob の中身を返す。side は "new" (このコミット) か "old" (第一親、rename なら旧パス)
+/// Returns a blob's contents for a preview. side is "new" (this commit) or "old" (the first
+/// parent; the old path for a rename)
 pub fn blob_bytes(
     repo: &Repository,
     oid: &str,
@@ -767,15 +783,17 @@ pub fn blob_bytes(
     Ok(blob.content().to_vec())
 }
 
-/// サブモジュールの変更で列挙するコミット数の上限 (旧 → 新の間)
+/// The most commits listed for a submodule change (between old and new)
 const MAX_SUBMODULE_COMMITS: usize = 200;
-/// サブモジュールの差分の行数の上限 (全ファイルの合計)。1 ファイルの MAX_DIFF_LINES より小さいのは、
-/// 選んだだけで全ファイル分を 1 回の IPC で運ぶため
+/// The line limit of a submodule diff (all files together). It is lower than MAX_DIFF_LINES for
+/// one file because selecting the change carries every file in one IPC call
 const MAX_SUBMODULE_DIFF_LINES: usize = 20_000;
-/// 行数が少なくても 1 行が巨大 (生成物・minify 済み) だと IPC が膨らむので、本文の合計バイト数でも切る
+/// Even with few lines, one huge line (generated or minified) bloats the IPC, so the total
+/// bytes of the body are capped too
 const MAX_SUBMODULE_DIFF_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SUBMODULE_FILES: usize = 2_000;
-/// 「このコミットを含むブランチ」を調べる ref の数の上限。ref ごとに祖先判定が走る
+/// The most refs checked for "branches that contain this commit". Each ref runs an ancestry
+/// check
 const MAX_SUBMODULE_REFS: usize = 300;
 const MAX_CONTAINING_BRANCHES: usize = 20;
 
@@ -785,7 +803,7 @@ pub struct SubmoduleRef {
     pub kind: RefKind,
 }
 
-/// サブモジュール側のコミット 1 つ (親リポジトリが指していた / 指すようになったコミット)
+/// One commit in the submodule (the commit the parent repository pointed at before / after)
 #[derive(Clone, Debug, Serialize)]
 pub struct SubmoduleCommit {
     pub oid: String,
@@ -793,9 +811,10 @@ pub struct SubmoduleCommit {
     pub author: Signature,
     pub committer: Signature,
     pub message: String,
-    /// このコミットを直接指しているブランチ・タグ
+    /// Branches and tags that point directly at this commit
     pub refs: Vec<SubmoduleRef>,
-    /// 先端ではないが、このコミットを履歴に含むブランチ (MAX_CONTAINING_BRANCHES まで)
+    /// Branches that are not at this commit but contain it in their history (up to
+    /// MAX_CONTAINING_BRANCHES)
     pub contained_in: Vec<String>,
     pub contained_in_truncated: bool,
 }
@@ -822,44 +841,48 @@ pub struct SubmoduleFile {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SubmoduleChange {
-    /// 親リポジトリが記録しているコミット。足された時は old、消された時は new が None
+    /// The commit the parent repository records. old is None when the submodule was added, new
+    /// when it was removed
     pub old_oid: Option<String>,
     pub new_oid: Option<String>,
-    /// サブモジュールのリポジトリを開けた時の、その場所 (新しいウインドウで開く先)。
-    /// init されていない等で開けなければ None で、以降の項目は全部空
+    /// Where the submodule repository was opened, if it could be (the place to open in a new
+    /// window). None if it could not be opened (not initialized, etc.), and then every field below
+    /// is empty
     pub repo_path: Option<String>,
-    /// コミットがサブモジュールのリポジトリに無い (fetch されていない) 時は None
+    /// None when the commit is not in the submodule repository (not fetched)
     pub old: Option<SubmoduleCommit>,
     pub new: Option<SubmoduleCommit>,
-    /// old から new で増えた / 減ったコミット数。どちらかのコミットが無ければ None
+    /// How many commits were added / removed from old to new. None if either commit is missing
     pub ahead: Option<usize>,
     pub behind: Option<usize>,
-    /// 増えたコミット (新しい順、MAX_SUBMODULE_COMMITS まで)
+    /// The added commits (newest first, up to MAX_SUBMODULE_COMMITS)
     pub commits: Vec<SubmoduleLogEntry>,
     pub commits_truncated: bool,
-    /// old と new のツリーの差分。両方のコミットがある時だけ
+    /// The tree diff between old and new. Only when both commits are present
     pub files: Vec<SubmoduleFile>,
     pub diff_truncated: bool,
     pub diff_error: Option<String>,
 }
 
-/// tree の中の path にある gitlink (サブモジュール) が指すコミット
+/// The commit that the gitlink (submodule) at path in tree points at
 fn gitlink_at(tree: &git2::Tree<'_>, path: &str) -> Option<Oid> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     (entry.filemode() == i32::from(git2::FileMode::Commit)).then(|| entry.id())
 }
 
-/// IPC で受けたパスを作業ツリーや .git/modules に連結する前の検査。ツリーオブジェクトは生のバイト列なので、
-/// 細工したリポジトリなら ".." という名前のエントリを持てる
+/// Check for a path received over IPC before joining it to the work tree or .git/modules. Tree
+/// objects are raw bytes, so a crafted repository can have an entry named ".."
 fn is_plain_relative(path: &str) -> bool {
     !path.is_empty() && Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// git の設定ファイルの値を読む: 引用符の外の `#` / `;` 以降はコメント、引用符は外し、`\"` `\\` `\n` `\t` を戻す。
-/// 引用符の外の末尾の空白は値に含めない
+/// Reads a value from a git config file: `#` / `;` outside quotes start a comment, quotes are
+/// removed, and `\"` `\\` `\n` `\t` are unescaped. Trailing whitespace outside quotes is not
+/// part of the value
 fn config_value(raw: &str) -> String {
     let mut value = String::new();
-    // 引用符の中で終わった位置まで。それより後ろの (引用符の外の) 空白だけを最後に落とす
+    // Up to where the last quoted part ended. Only the whitespace after it (outside quotes) is
+    // dropped at the end
     let mut keep = 0;
     let mut quoted = false;
     let mut chars = raw.trim_start().chars();
@@ -892,7 +915,8 @@ fn config_value(raw: &str) -> String {
     value
 }
 
-/// `[submodule "name"]` の name。ほかの節や、名前の無い `[submodule]` は None
+/// The name of `[submodule "name"]`. None for other sections and for `[submodule]` without a
+/// name
 fn submodule_section(line: &str) -> Option<String> {
     let rest = line.strip_prefix('[')?.trim_start().strip_prefix("submodule")?;
     let rest = rest.trim_start().strip_prefix('"')?;
@@ -901,7 +925,7 @@ fn submodule_section(line: &str) -> Option<String> {
     while let Some(c) = chars.next() {
         match c {
             '"' => return Some(name),
-            // 節名の中のエスケープは `\"` と `\\` だけ
+            // The only escapes in a section name are `\"` and `\\`
             '\\' => name.push(chars.next()?),
             _ => name.push(c),
         }
@@ -909,8 +933,9 @@ fn submodule_section(line: &str) -> Option<String> {
     None
 }
 
-/// .gitmodules の中身から、path に置かれたサブモジュールの名前を引く。
-/// .git/modules の下は名前で保存されていて、`git mv` した後やクローン時に --name を付けた時はパスと違う
+/// Looks up the name of the submodule at path in the contents of .gitmodules. Submodules are
+/// stored under .git/modules by name, which differs from the path after `git mv` or when
+/// cloned with --name
 fn submodule_name(gitmodules: &str, path: &str) -> Option<String> {
     let mut name: Option<String> = None;
     for line in gitmodules.lines() {
@@ -926,24 +951,25 @@ fn submodule_name(gitmodules: &str, path: &str) -> Option<String> {
     None
 }
 
-/// 開けたサブモジュールと、それを新しいウインドウで開く時に渡す場所
+/// An opened submodule, and the location to pass when opening it in a new window
 struct OpenedSubmodule {
     repo: Repository,
     location: PathBuf,
 }
 
-/// サブモジュールのリポジトリ。作業ツリーにチェックアウトされていればそれを、無ければ
-/// (履歴の途中で消されたサブモジュール、deinit 済み等) .git/modules に残っているものを開く。
-/// tree は path をサブモジュールとして持つ側のツリーで、その .gitmodules から名前を引く。
-/// Repository::open は上の階層を探さないので、init されていない空ディレクトリから親リポジトリ自身を
-/// 開いてしまうことは無い
+/// The submodule repository: the one checked out in the work tree if there is one, otherwise
+/// (a submodule removed somewhere in history, deinitialized, etc.) the one left in .git/modules.
+/// tree is the tree that has path as a submodule; the name is looked up in its .gitmodules.
+/// Repository::open does not search parent directories, so an uninitialized empty directory
+/// never opens the parent repository itself
 fn open_submodule(repo: &Repository, tree: &git2::Tree<'_>, path: &str) -> Option<OpenedSubmodule> {
     if !is_plain_relative(path) {
         return None;
     }
     if let Some(workdir) = repo.workdir() {
         let dir = workdir.join(path);
-        // 途中が symlink / junction で、作業ツリーの外の無関係なリポジトリを指していたら開かない
+        // Do not open it if a component on the way is a symlink / junction that points at an
+        // unrelated repository outside the work tree
         let inside = match (dir.canonicalize(), workdir.canonicalize()) {
             (Ok(dir), Ok(workdir)) => dir.starts_with(workdir),
             _ => false,
@@ -962,15 +988,17 @@ fn open_submodule(repo: &Repository, tree: &git2::Tree<'_>, path: &str) -> Optio
         .and_then(|blob| submodule_name(&String::from_utf8_lossy(blob.content()), path))
         .filter(|name| is_plain_relative(name))
         .unwrap_or_else(|| path.to_string());
-    // linked worktree のサブモジュールは、その worktree 用の git dir の下にある。無ければ共通の方
+    // A linked worktree's submodules are under that worktree's git dir. If not there, use the
+    // common one
     let mut git_dirs = vec![repo.path().to_path_buf()];
     if repo.commondir() != repo.path() {
         git_dirs.push(repo.commondir().to_path_buf());
     }
     git_dirs.into_iter().find_map(|git_dir| {
-        // core.worktree は消えた作業ツリーを指したまま (rm) か、設定ごと無い (deinit) ので、作業ツリー無しで開く。
-        // 後者で libgit2 に作業ツリーを推測させると git dir の親になり、それを渡した新しいウインドウが
-        // 親リポジトリを開いてしまう。場所も git dir そのものにする
+        // core.worktree still points at the removed work tree (rm) or is gone altogether (deinit),
+        // so open without a work tree. In the deinit case, letting libgit2 guess the work tree
+        // gives the git dir's parent, and a new window given that would open the parent
+        // repository. So the location is the git dir itself too
         let sub = Repository::open_bare(git_dir.join("modules").join(&name)).ok()?;
         let location = PathBuf::from(sub.path().to_string_lossy().trim_end_matches(['/', '\\']));
         Some(OpenedSubmodule { repo: sub, location })
@@ -1009,7 +1037,8 @@ fn submodule_commit(sub: &Repository, oid: Oid, should_stop: &dyn Fn() -> bool) 
                     contained_in_truncated = true;
                     continue;
                 }
-                // 別のファイルが選ばれたら、残りの祖先判定はしない (結果は捨てられる)
+                // Once another file is selected, skip the remaining ancestry checks (the result is
+                // thrown away)
                 if should_stop() {
                     break;
                 }
@@ -1034,7 +1063,7 @@ fn submodule_commit(sub: &Repository, oid: Oid, should_stop: &dyn Fn() -> bool) 
     })
 }
 
-/// old..new のコミット (新しい順)。上限を超えたら truncated
+/// The commits in old..new (newest first). truncated when over the limit
 fn submodule_log(sub: &Repository, old: Oid, new: Oid) -> Result<(Vec<SubmoduleLogEntry>, bool), String> {
     let err = |e: git2::Error| e.message().to_string();
     let mut walk = sub.revwalk().map_err(err)?;
@@ -1060,7 +1089,7 @@ fn submodule_log(sub: &Repository, old: Oid, new: Oid) -> Result<(Vec<SubmoduleL
     Ok((commits, false))
 }
 
-/// サブモジュール内の old → new のツリーの差分を、ファイルごとの行にして返す
+/// The tree diff old → new inside the submodule, as rows per file
 fn submodule_diff(
     sub: &Repository,
     old: Oid,
@@ -1139,7 +1168,7 @@ fn submodule_diff(
             }
         }),
     );
-    // file_diff と同じく、上限で止めた時の Err だけ許容する
+    // As in file_diff, accept only the Err from stopping at the limit
     if let Err(e) = result {
         if !truncated.get() {
             return Err(e.message().to_string());
@@ -1148,14 +1177,15 @@ fn submodule_diff(
     Ok((files.into_inner(), truncated.get()))
 }
 
-/// コミットが動かしたサブモジュールの、旧 / 新コミットと、サブモジュールのリポジトリ (開けなければ None)
+/// The old / new commits of the submodule that a commit moved, and the submodule repository
+/// (None if it cannot be opened)
 struct LocatedSubmodule {
     old_id: Option<Oid>,
     new_id: Option<Oid>,
     opened: Option<OpenedSubmodule>,
 }
 
-/// Err にするのは path がこのコミットでサブモジュールでない時だけ
+/// Err only when path is not a submodule in this commit
 fn locate_submodule(
     repo: &Repository,
     oid: &str,
@@ -1170,14 +1200,15 @@ fn locate_submodule(
     let old_id = parent_tree.as_ref().and_then(|t| gitlink_at(t, old_path));
     let opened = match (new_id, old_id, parent_tree.as_ref()) {
         (Some(_), _, _) => open_submodule(repo, &tree, path),
-        // 消されたサブモジュールは、親の側の旧パスと .gitmodules にある
+        // A removed submodule is at the old path on the parent side and in .gitmodules
         (None, Some(_), Some(parent_tree)) => open_submodule(repo, parent_tree, old_path),
         _ => return Err(format!("{path} is not a submodule in this commit")),
     };
     Ok(LocatedSubmodule { old_id, new_id, opened })
 }
 
-/// 新しいウインドウで開く先。webview から任意のパスを受けず、開いているリポジトリのコミットから引き直す
+/// The location to open in a new window. Not taken as an arbitrary path from the webview, but
+/// looked up again from a commit of the open repository
 pub fn submodule_location(repo: &Repository, oid: &str, path: &str, old_path: Option<&str>) -> Result<PathBuf, String> {
     locate_submodule(repo, oid, path, old_path)?
         .opened
@@ -1185,9 +1216,10 @@ pub fn submodule_location(repo: &Repository, oid: &str, path: &str, old_path: Op
         .ok_or_else(|| format!("{path} is not checked out"))
 }
 
-/// コミット oid が path のサブモジュールをどう動かしたか: 旧 / 新コミットの情報、間のコミット、差分。
-/// サブモジュールのリポジトリが手元に無い・コミットが fetch されていない時は、分かる範囲だけを返す。
-/// should_stop が true を返したら (別のファイルが選ばれた) Err で打ち切る
+/// How commit oid moved the submodule at path: the old / new commit info, the commits between,
+/// and the diff. When the submodule repository is not here or the commits are not fetched,
+/// returns what can be known. Stops with Err when should_stop returns true (another file was
+/// selected)
 pub fn submodule_change(
     repo: &Repository,
     oid: &str,
@@ -1225,7 +1257,8 @@ pub fn submodule_change(
             change.ahead = Some(ahead);
             change.behind = Some(behind);
         }
-        // 一覧が取れなくても増減の数と差分は出せるので、失敗は一覧が空になるだけにする
+        // Even if the list fails, the counts and the diff can still be shown, so a failure only
+        // leaves the list empty
         if let Ok((commits, truncated)) = submodule_log(&sub, old, new) {
             change.commits = commits;
             change.commits_truncated = truncated;
@@ -1252,7 +1285,7 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    /// テスト用の一時リポジトリ。プロセス ID + 連番で一意にする。
+    /// A temporary repository for tests. Made unique by process ID + a counter.
     fn temp_repo(label: &str) -> PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -1284,7 +1317,7 @@ mod tests {
         std::fs::write(dir.join(name), content).unwrap();
     }
 
-    /// main に 2 コミット、feature で 1 コミット、main にマージ、タグ 1 つ
+    /// Two commits on main, one on feature, a merge into main, and one tag
     fn build_fixture(label: &str) -> PathBuf {
         let dir = temp_repo(label);
         git(&dir, &["init", "-q", "-b", "main"]);
@@ -1456,12 +1489,13 @@ mod tests {
         assert_eq!(a.added.unwrap().oid, first);
         assert_eq!(a.modified.oid, third);
 
-        // マージで入った b.txt は第一親に無いので old は None、足したのは feature 側のコミット
+        // b.txt came in with the merge, so it is not in the first parent and old is None; the
+        // commit that added it is on feature
         let b = file_info(&repo, &merge, "b.txt", None, &|| false).unwrap();
         assert!(b.old.is_none());
         assert_eq!(b.added.unwrap().oid, feature);
 
-        // 削除は親から旧パスでさかのぼる
+        // A deletion is traced back from the parent, by the old path
         git(&dir, &["rm", "-q", "a.txt"]);
         git(&dir, &["commit", "-q", "-m", "remove a"]);
         let removed = git(&dir, &["rev-parse", "main"]);
@@ -1498,8 +1532,9 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// lib (サブモジュールの元) と、それを `vendor/lib` に持つ親リポジトリ。
-    /// 親は「サブモジュールを足す」「2 コミット進める」の 2 コミット。返すのは (親, 進める前, 進めた後)
+    /// lib (the submodule's source) and a parent repository that has it at `vendor/lib`.
+    /// The parent has two commits: "add the submodule" and "advance it by 2 commits". Returns
+    /// (parent, before advancing, after advancing)
     fn build_submodule_fixture(label: &str) -> (PathBuf, String, String) {
         let lib = temp_repo(&format!("{label}_lib"));
         git(&lib, &["init", "-q", "-b", "main"]);
@@ -1554,7 +1589,7 @@ mod tests {
         assert!(new_commit.refs.iter().any(|r| r.name == "lib-v2" && r.kind == RefKind::Tag));
         let old_commit = change.old.unwrap();
         assert_eq!(old_commit.message.trim(), "lib first");
-        // 旧コミットは先端ではないが、進んだ先のブランチに含まれる
+        // The old commit is not a tip, but the branch it advanced to contains it
         assert!(old_commit.refs.iter().all(|r| r.kind != RefKind::Tag));
         assert!(!old_commit.contained_in.is_empty());
 
@@ -1577,14 +1612,15 @@ mod tests {
         assert_eq!(change.new_oid.as_deref(), Some(old.as_str()));
         assert!(change.old.is_none());
         assert_eq!(change.new.unwrap().message.trim(), "lib first");
-        // 足された時は差分 (= サブモジュールの全ファイル) もコミット一覧 (= 全履歴) も出さない
+        // When the submodule is added, neither the diff (= every file of the submodule) nor the
+        // commit list (= the whole history) is shown
         assert!(change.commits.is_empty() && change.files.is_empty());
     }
 
     #[test]
     fn submodule_change_falls_back_to_hashes_without_a_checkout() {
         let (dir, old, new) = build_submodule_fixture("submodule_bare");
-        // サブモジュールを init していない clone
+        // A clone that has not initialized the submodule
         let clone = temp_repo("submodule_clone");
         git(&clone, &["clone", "-q", dir.to_str().unwrap(), "."]);
         let repo = open(&clone).unwrap();
@@ -1612,7 +1648,7 @@ mod tests {
         assert_eq!(submodule_name(text, "vendor/lib").as_deref(), Some("libs/renamed"));
         assert_eq!(submodule_name(text, "other/dir").as_deref(), Some("other"));
         assert_eq!(submodule_name(text, "missing"), None);
-        // git の設定ファイルの書き方: 行末のコメント、引用符、エスケープ、大文字のキー
+        // How git config files are written: end-of-line comments, quotes, escapes, upper-case keys
         let text = "[submodule \"a \\\"b\\\"\"] ; note\n\tPath = \"dir with space\" # here\n[core]\n\tpath = x\n[submodule \"c\"]\n\tpath = plain ; trailing\n";
         assert_eq!(submodule_name(text, "dir with space").as_deref(), Some("a \"b\""));
         assert_eq!(submodule_name(text, "plain").as_deref(), Some("c"));
@@ -1632,7 +1668,8 @@ mod tests {
     #[test]
     fn a_removed_submodule_is_read_from_the_module_cache() {
         let (dir, _, new) = build_submodule_fixture("submodule_removed");
-        // 名前とパスが違う状態にしてから消す。.git/modules は名前 (vendor/lib) のまま残る
+        // Move it so its name and path differ, then remove it. .git/modules keeps it under the name
+        // (vendor/lib)
         git(&dir, &["mv", "vendor/lib", "third_party"]);
         git(&dir, &["commit", "-q", "-m", "move submodule"]);
         git(&dir, &["rm", "-q", "third_party"]);
@@ -1644,11 +1681,13 @@ mod tests {
         assert_eq!(change.old_oid.as_deref(), Some(new.as_str()));
         assert_eq!(change.new_oid, None);
         assert_eq!(change.old.unwrap().message.trim(), "lib third");
-        // 開く先は git dir そのもの。推測された作業ツリー (= 親リポジトリの中) にしない
+        // The location is the git dir itself, not the guessed work tree (= inside the parent
+        // repository)
         let location = submodule_location(&repo, &head, "third_party", None).unwrap();
         assert!(location.ends_with("modules/vendor/lib"), "{}", location.display());
         assert_eq!(change.repo_path.as_deref(), location.to_str());
-        // 新しいウインドウは、その場所を普通の入口 (open) で開く。core.worktree は消えた third_party を指したまま
+        // The new window opens that location through the normal entry point (open). core.worktree
+        // still points at the removed third_party
         let reopened = open(&location).unwrap();
         assert_eq!(display_path(&reopened), location);
         let graph = load_graph(&reopened, true).unwrap();

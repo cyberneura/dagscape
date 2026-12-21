@@ -37,13 +37,14 @@
   let showSidebar = $state(true);
   let list = $state<CommitList | undefined>();
   let searchInput = $state<HTMLInputElement | undefined>();
-  // open / reload が重なった時に、古い方の結果を捨てるための世代番号
+  // Generation number to drop the older result when open / reload overlap
   let generation = 0;
-  // 連続した選択 / 検索で、遅れて返った古い結果を捨てるための番号
+  // Numbers to drop stale results that come back late after quick successive selections / searches
   let selectSeq = 0;
   let searchSeq = 0;
-  // open の読込中は旧リポジトリの watcher / Reload ボタンからの reload を受けない。
-  // 受けると reload が先に終わって summary が旧リポジトリ、Rust 側 session が新リポジトリになる
+  // While open is loading, ignore reloads from the old repository's watcher / the Reload button.
+  // Otherwise the reload finishes first and the summary is the old repository while the Rust
+  // session is the new one
   let opening = false;
 
   const hitSet = $derived(new Set(hits));

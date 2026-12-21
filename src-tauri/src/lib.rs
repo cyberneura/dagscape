@@ -22,21 +22,23 @@ struct Session {
     repo: git2::Repository,
     graph: Graph,
     include_remotes: bool,
-    /// drop で監視が止まるので持っているだけ
+    /// Only held: dropping it stops the watching
     _watcher: notify::RecommendedWatcher,
 }
 
 #[derive(Default)]
 struct AppState {
     session: Mutex<Option<Session>>,
-    /// コマンドライン引数で渡されたパス。フロントが起動時に 1 回だけ取りに来る
+    /// Path given on the command line. The frontend fetches it once at startup
     initial_path: Mutex<Option<String>>,
-    /// open_repo の受付番号。大きいリポジトリ A の読込中に B を開き、A が後から終わっても
-    /// A で上書きしないよう、受付順で新しい方だけを採用する
+    /// Ticket for open_repo. If B is opened while a large repository A is loading and A finishes
+    /// later, A must not overwrite B, so only the newest ticket is taken
     open_ticket: AtomicU64,
-    /// get_file_info の受付番号。ファイルを次々に選んだ時、古い要求の履歴探索を途中で止める
+    /// Ticket for get_file_info. When files are selected one after another, the older requests'
+    /// history walks stop midway
     file_info_ticket: Arc<AtomicU64>,
-    /// get_submodule_change の受付番号。同じく、古い要求の祖先判定と差分を途中で止める
+    /// Ticket for get_submodule_change. Likewise, the older requests' ancestry checks and diffs
+    /// stop midway
     submodule_ticket: Arc<AtomicU64>,
     installed_ticket: AtomicU64,
 }
@@ -73,11 +75,11 @@ fn summarize(repo: &git2::Repository, graph: &Graph, include_remotes: bool, star
 }
 
 fn lock_session(state: &AppState) -> std::sync::MutexGuard<'_, Option<Session>> {
-    // 中で panic することは無いので poison は無視して続ける
+    // Nothing panics while holding it, so ignore poisoning and go on
     state.session.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 開いているリポジトリを、open_repo / `dagscape <path>` で開き直せるパスで返す
+/// The open repository, as a path that open_repo / `dagscape <path>` can open again
 pub(crate) fn open_repo_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     let state = app.try_state::<AppState>()?;
     let guard = lock_session(&state);
@@ -160,8 +162,9 @@ async fn get_file_diff(
     repo::file_diff(&session.repo, &oid, &path, old_path.as_deref())
 }
 
-/// 差分ペインの上に出すファイルの情報。足されたコミットを探すのに履歴をたどるので、
-/// セッションのロックを握ったままにせず (一覧のスクロールが止まる)、別のハンドルで開いて別スレッドで読む
+/// File information shown above the diff pane. Finding the commit that added the file walks the
+/// history, so instead of holding the session lock (that would stall scrolling the list) it opens
+/// another handle and reads on another thread
 #[tauri::command]
 async fn get_file_info(
     state: State<'_, AppState>,
@@ -181,14 +184,16 @@ async fn get_file_info(
     .map_err(|e| e.to_string())?
 }
 
-/// 開いているリポジトリの .git。重い読み取りはこれを別のハンドルで開き直し、セッションのロックを握らずに行う
+/// The open repository's .git. Heavy reads open it again as another handle and run without holding
+/// the session lock
 fn session_git_dir(state: &AppState) -> Result<std::path::PathBuf, String> {
     let guard = lock_session(state);
     Ok(guard.as_ref().ok_or("No repository is open")?.repo.path().to_path_buf())
 }
 
-/// プレビュー用の blob の中身。JSON の数値配列にせず、webview には ArrayBuffer で渡す。
-/// 最大 64 MiB の展開とコピーになるので、get_file_info と同じく別のハンドル・別スレッドで読む
+/// Blob contents for the preview, passed to the webview as an ArrayBuffer, not a JSON number array.
+/// It inflates and copies up to 64 MiB, so like get_file_info it reads with another handle on
+/// another thread
 #[tauri::command]
 async fn get_blob(
     state: State<'_, AppState>,
@@ -207,9 +212,10 @@ async fn get_blob(
     .map(tauri::ipc::Response::new)
 }
 
-/// サブモジュールを動かしたコミットの、サブモジュール側の中身 (旧 / 新コミット、間のコミット、差分)。
-/// ブランチごとの祖先判定とツリーの差分が走るので、get_file_info と同じく別のハンドル・別スレッドで読み、
-/// 次の要求が来たら古い方を途中で止める
+/// The submodule side of a commit that moved a submodule (old / new commit, the commits between,
+/// the diff). It runs per-branch ancestry checks and a tree diff, so like get_file_info it reads
+/// with another handle on another thread, and stops the older request midway when the next one
+/// comes
 #[tauri::command]
 async fn get_submodule_change(
     state: State<'_, AppState>,
@@ -229,10 +235,11 @@ async fn get_submodule_change(
     .map_err(|e| e.to_string())?
 }
 
-/// コミット oid が動かした path のサブモジュールを、新しい Dagscape のウインドウ (別プロセス) で開く。
-/// 1 つのプロセスが開けるリポジトリは 1 つなので、`dagscape` コマンドと同じ起動のしかたをする。
-/// プロセスを起動するコマンドなので、webview から任意のパスは受けず (開く先は開いているリポジトリから
-/// 引き直す)、main 以外のウインドウ (Third-Party Licenses) からは呼ばせない
+/// Opens the submodule at path, moved by commit oid, in a new Dagscape window (another process).
+/// One process opens one repository, so it starts the app the same way as the `dagscape` command.
+/// Because it starts a process, it takes no arbitrary path from the webview (the target is looked
+/// up again from the open repository) and windows other than main (Third-Party Licenses) may not
+/// call it
 #[tauri::command]
 async fn open_submodule_window(
     window: tauri::Window,
@@ -282,12 +289,12 @@ fn third_party_notices() -> String {
     cli::license_text()
 }
 
-/// メニュー項目の id と、Third-Party Licenses のウインドウの label
+/// The menu item's id and the Third-Party Licenses window's label
 const LICENSES_ID: &str = "licenses";
 #[cfg(target_os = "macos")]
 const MENU_INSTALL_CLI: &str = "install-cli";
 
-/// 開いていれば前面に出す。閉じると破棄されるので、開くたびに作り直す
+/// Brings it to the front if open. Closing destroys it, so it is created again on each open
 fn show_licenses_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(LICENSES_ID) {
         window.show()?;
@@ -302,7 +309,8 @@ fn show_licenses_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 管理者のパスワードを尋ねることがあるので、メニューのイベントを処理するスレッドを塞がない
+/// It may ask for the administrator password, so it must not block the thread that handles menu
+/// events
 #[cfg(target_os = "macos")]
 fn install_cli<R: Runtime>(app: AppHandle<R>) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -315,17 +323,18 @@ fn install_cli<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
-/// ビルド日時 (UTC、"YYYY-MM-DD HH:MM")。build.rs が `DAGSCAPE_BUILD_DATE` として埋め込む (CYBERNEURA-DEV-1291)
+/// Build date (UTC, "YYYY-MM-DD HH:MM"), embedded by build.rs as `DAGSCAPE_BUILD_DATE`
 const BUILD_DATE: &str = env!("DAGSCAPE_BUILD_DATE");
 
-/// About に出す情報。Menu::default と同じ項目に、ビルド日時を足す。
+/// What About shows: the same items as Menu::default, plus the build date.
 ///
-/// macOS の標準パネルは `Version <version> (<short_version>)` の 1 行で (muda の `version` が
-/// NSAboutPanelOptionApplicationVersion、`short_version` が括弧側の NSAboutPanelOptionVersion)、
-/// 何も指定しないと両方に同じ番号が入り `Version 0.4.1 (0.4.1)` になる。番号は `version` にだけ
-/// 入れて括弧側を空文字にし (括弧ごと消える)、ビルド日時は次の行 (credits) に
-/// `2026-11-16 12:23 (UTC)` の形で出す。
-/// credits は macOS でしか表示されないので、ほかでは括弧側にビルド日時を入れる。
+/// The standard macOS panel shows one line `Version <version> (<short_version>)` (muda's `version`
+/// is NSAboutPanelOptionApplicationVersion, `short_version` the bracketed
+/// NSAboutPanelOptionVersion), and with nothing given both get the same number:
+/// `Version 0.4.1 (0.4.1)`. Put the number only in `version` and leave the bracketed one empty (the
+/// brackets go away too), and show the build date on the next line (credits) as
+/// `2026-11-16 12:23 (UTC)`.
+/// Credits are shown only on macOS, so elsewhere the build date goes in the bracketed one.
 fn about_metadata<R: Runtime>(app: &AppHandle<R>) -> AboutMetadata<'static> {
     let info = app.package_info();
     let config = app.config();
@@ -350,9 +359,10 @@ fn about_metadata<R: Runtime>(app: &AppHandle<R>) -> AboutMetadata<'static> {
     }
 }
 
-/// Menu::default の About (macOS はアプリメニューの 0 番目、ほかは Help の 0 番目) を
-/// ビルド日時入りのものに置き換える。
-/// Windows の既定ラベルはニーモニック付きの `&About` で、text() もそのまま返すので `&` を除いて比べる。
+/// Replaces Menu::default's About (item 0 of the app menu on macOS, item 0 of Help elsewhere) with
+/// one that has the build date.
+/// The default label on Windows is `&About` with the mnemonic, and text() returns it as is, so
+/// compare without the `&`.
 fn replace_about<R: Runtime>(app: &AppHandle<R>, submenu: &Submenu<R>) -> tauri::Result<()> {
     let is_about = submenu
         .items()?
@@ -376,8 +386,9 @@ const MENU_OPEN: &str = "open-repo";
 const MENU_RELOAD: &str = "reload-repo";
 const MENU_FIND: &str = "find";
 
-/// 既定メニューの File に Open / Reload / Find を足す。File が無いプラットフォームでは先頭に File を作る。
-/// Third-Party Licenses と Check for Updates… はこの順で、macOS ではアプリメニューの About の直下、ほかでは Help の About の後。
+/// Adds Open / Reload / Find to the default menu's File, creating File first on platforms without
+/// one. Third-Party Licenses and Check for Updates…, in that order, go right below About in the app
+/// menu on macOS, after About in Help elsewhere.
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Repository…", true, Some("CmdOrCtrl+O"))?;
     let reload = MenuItem::with_id(app, MENU_RELOAD, "Reload", true, Some("CmdOrCtrl+R"))?;
@@ -412,7 +423,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             true,
             None::<&str>,
         )?;
-        // Menu::default はアプリメニューを先頭に置き、その 0 番目が About
+        // Menu::default puts the app menu first, and its item 0 is About
         if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu().cloned()) {
             replace_about(app, &app_menu)?;
             app_menu.insert(&licenses, 1)?;
@@ -446,7 +457,8 @@ pub fn run() {
     if let Some(code) = cli::print_license_if_requested() {
         std::process::exit(code);
     }
-    // Finder から起動すると -psn_... のような引数が付くことがあるので、ダッシュ始まりは無視する
+    // Launched from Finder, an argument like -psn_... may be added, so ignore ones starting with a
+    // dash
     let initial = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
     let state = AppState {
         initial_path: Mutex::new(initial),
@@ -467,7 +479,8 @@ pub fn run() {
             } else if id == update::MENU_ID {
                 update::check(app);
             } else if id == LICENSES_ID {
-                // メニューのハンドラーからウインドウを作ると Windows でデッドロックするので別スレッドで
+                // Creating a window from the menu handler deadlocks on Windows, so do it on another
+                // thread
                 let app = app.clone();
                 std::thread::spawn(move || {
                     if let Err(e) = show_licenses_window(&app) {
@@ -481,7 +494,7 @@ pub fn run() {
                 }
             }
         })
-        // licenses が残るとアプリが終了しないので、main と一緒に閉じる
+        // The app does not quit while licenses is left open, so close it together with main
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(licenses) = window.app_handle().get_webview_window(LICENSES_ID) {

@@ -5,7 +5,8 @@ export const HEADER_H = 24;
 export const MAX_LANE_W = 14;
 export const MIN_LANE_W = 8;
 export const LEFT_PAD = 12;
-/// この幅までは間隔を詰めて収める。それでも収まらない分はグラフ列で切れる (ヘッダの境界をドラッグして広げられる)
+/// Lanes are packed closer to fit within this width. What still does not fit is cut off by the graph
+/// column (drag the header border to widen it)
 export const TARGET_GRAPH_W = 520;
 
 const PALETTE = [
@@ -27,7 +28,7 @@ export function laneColor(index: number): string {
   return PALETTE[index % PALETTE.length];
 }
 
-/// レーンが多い時は間隔を詰める (ただし読める最小幅まで)
+/// Pack lanes closer when there are many (but not below a readable minimum)
 export function laneWidth(maxLanes: number): number {
   const fit = (TARGET_GRAPH_W - LEFT_PAD - 4) / Math.max(maxLanes, 1);
   return Math.min(MAX_LANE_W, Math.max(MIN_LANE_W, fit));
@@ -45,7 +46,8 @@ export function graphWidth(maxLanes: number): number {
 
 export interface DrawOptions {
   getRow(index: number): Row | undefined;
-  /// 描く行の範囲 (両端含む)。線は行の間にあるので、可視範囲より 1 行ずつ広く渡す
+  /// Range of rows to draw (inclusive). Lines sit between rows, so pass one more row than the visible
+  /// range on each side
   first: number;
   last: number;
   scrollTop: number;

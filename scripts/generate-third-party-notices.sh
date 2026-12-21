@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
-# 配布物に含まれる依存ライブラリのライセンスを THIRD-PARTY-NOTICES.txt に書き出す。
-# `pnpm notices` から呼ばれる。依存を足したり上げたりしたら流し直してコミットする
-# (lib.rs のテストが、直接依存が Cargo.lock / pnpm-lock.yaml の version で載っているかを見る。
-# CI は `--check` で、生成し直した結果がコミット済みのファイルと一致するかを見る)。
+# Writes the licenses of the dependencies that ship in the app to THIRD-PARTY-NOTICES.txt.
+# Called by `pnpm notices`. Re-run it and commit after adding or upgrading a dependency
+# (the tests in notices_tests.rs check that each direct dependency is listed with its version
+# from Cargo.lock / pnpm-lock.yaml; CI runs `--check` to see that a fresh run matches the
+# committed file).
 #
-# 節は 3 つ:
-# - JavaScript: `vite build` の client の bundle に実際に入ったモジュールから package を引く
-#   (vite.config.js の listBundledModules)。package.json の dependencies とは一致しない
-#   (plugin-opener は Rust 側からしか使わず、svelte / kit は devDependencies のまま bundle される)
-#   ので、手で一覧を持たない。CSS は JS のモジュールに出ないので、preflight を出力する
-#   tailwindcss だけ足す。
-# - Rust: cargo-about。設定は src-tauri/about.toml。
-# - Native: crate が C のソースや静的ライブラリを同梱してリンクするもの (vendored libgit2、
-#   Windows でソースからビルドされる zlib、Windows の WebView2 Loader)。crate 自身のライセンスは
-#   Rust の節に出るが、同梱物のライセンスは別物なのでここで足す。
+# Three sections:
+# - JavaScript: packages are taken from the modules that actually went into the client bundle of
+#   `vite build` (listBundledModules in vite.config.js). They do not match the dependencies in
+#   package.json (plugin-opener is used only from Rust, and svelte / kit are bundled while being
+#   devDependencies), so no list is kept by hand. CSS does not show up as JS modules, so only
+#   tailwindcss, which outputs the preflight, is added.
+# - Rust: cargo-about, configured in src-tauri/about.toml.
+# - Native: C sources or static libraries that a crate ships and links (vendored libgit2, zlib
+#   built from source on Windows, the WebView2 Loader on Windows). The crate's own license is in
+#   the Rust section, but the shipped code has a license of its own, so it is added here.
 #
-# 本文を同梱していない package / 同梱物の本文は vendor-licenses/<name>@<version>/ に、その
-# version の upstream から取ったものを置いて読む。version を上げると見つからずに失敗するので、
-# その時は同じように取り直す。
+# License texts that a package or shipped library does not include are read from
+# vendor-licenses/<name>@<version>/, copied from that version's upstream. After a version bump
+# they are not found and the script fails; copy them again the same way.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# version で出力の書式が変わり、手元で作り直したファイルが CI の --check で落ちるので固定する。
-# CI はこの行を読んで同じ version を入れる
+# Pinned because the output format changes between versions, and a file regenerated locally would
+# then fail the --check in CI. CI reads this line and installs the same version
 CARGO_ABOUT_VERSION=0.9.2
 
 OUT="THIRD-PARTY-NOTICES.txt"
@@ -48,15 +49,15 @@ if [ ! -d node_modules ]; then
 fi
 
 WORK=$(mktemp -d "${OUT}.work.XXXXXX")
-# 同じディレクトリに作る。別ファイルシステムの /tmp からの mv はコピーになり、途中で
-# 止まると壊れた出力が残る
+# Created in the same directory: a mv from /tmp on another file system is a copy, and if it
+# stops halfway a broken output is left behind
 TMP=$(mktemp "${OUT}.XXXXXX")
 trap 'rm -rf "$WORK" "$TMP"' EXIT
 
 DAGSCAPE_BUNDLED_MODULES_OUT="$WORK/modules.json" pnpm exec vite build --logLevel error
 cargo about generate --manifest-path src-tauri/Cargo.toml -c src-tauri/about.toml --locked --fail \
   --format json -o "$WORK/about.json"
-# 配布ターゲットごとに解決する。付けないと他 OS 専用の crate が混ざる
+# Resolve per release target; without it, crates only for other OSes get mixed in
 TRIPLES=(aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc)
 for triple in "${TRIPLES[@]}"; do
   cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 \
@@ -79,7 +80,7 @@ const heading = (title) => {
   print();
 };
 const textOf = (file) => read(file).replace(/\r\n/g, "\n").replace(/\s+$/, "");
-// LICENSE.spdx のような SPDX のメタデータは本文ではないので除く
+// SPDX metadata such as LICENSE.spdx is not a license text, so it is skipped
 const licenseFiles = (dir) =>
   fs
     .readdirSync(dir)
@@ -102,7 +103,7 @@ const entry = (license, users, body) => {
     print();
   }
 };
-// Apache-2.0 §4(d) は NOTICE の引き継ぎを求めるので、本文の後ろに付ける
+// Apache-2.0 §4(d) requires passing on the NOTICE, so it follows the license text
 const notices = (dir, label) =>
   noticeFiles(dir).map((f) => `NOTICE (${label}):\n\n${textOf(path.join(dir, f))}`);
 
@@ -118,18 +119,19 @@ print();
 // ---------------------------------------------------------------------------------------------
 heading("JavaScript packages (bundled into the web view)");
 
-// bundler が差し込むコード (仮想モジュール) と、それを出す package。ここに無い仮想モジュールが
-// 出たら、出所を確かめて足す
+// Code the bundler injects (virtual modules) and the package that emits it. When a virtual
+// module not listed here shows up, check where it comes from and add it
 const VIRTUAL_MODULES = {
   "\0rolldown/runtime.js": ["rolldown", "vite"],
   "\0vite/preload-helper.js": ["vite", null],
 };
-// CSS はモジュール一覧に出ない。app.css の @import "tailwindcss" が preflight を出力する
+// CSS is not in the module list. The @import "tailwindcss" in app.css outputs the preflight
 const CSS_PACKAGES = ["tailwindcss"];
 
 const packageDir = (name, from) => {
   if (!from) return fs.realpathSync(path.join(root, "node_modules", name));
-  // pnpm は推移依存を .pnpm/<pkg>@<ver>/node_modules/ に並べるので、依存元の隣から引く
+  // pnpm puts transitive dependencies side by side in .pnpm/<pkg>@<ver>/node_modules/, so look
+  // next to the package that depends on it
   const fromDir = fs.realpathSync(path.join(root, "node_modules", from));
   let base = fromDir;
   for (let i = 0; i < from.split("/").length; i++) base = path.dirname(base);
@@ -205,7 +207,7 @@ for (const p of packageById.values()) {
   crateDirs.set(`${p.name} ${p.version}`, path.dirname(p.manifest_path));
 }
 
-// 配布物に入る (通常依存で辿れる) package だけを、ターゲットごとに集める
+// Collect, per target, only the packages that ship (reachable through normal dependencies)
 const shipped = new Map(); // id -> { pkg, features, triples }
 for (const m of metadata) {
   const nodes = new Map(m.resolve.nodes.map((n) => [n.id, n]));
@@ -225,9 +227,9 @@ for (const m of metadata) {
   }
 }
 
-// cargo-about は全ターゲットの依存をまとめて解決するので、A は Windows だけ・A の依存 B は Unix だけ、
-// のようにどのターゲットにも入らない B を拾う (tauri-plugin-updater → zip → nix)。ターゲットごとに
-// 辿った結果に無いものは配布物に入らない
+// cargo-about resolves the dependencies of all targets together, so it picks up a B that no target
+// ships, as when A is Windows only and A's dependency B is Unix only (tauri-plugin-updater → zip →
+// nix). What the per-target walk did not reach does not ship
 const shippedCrates = new Set([...shipped.values()].map((f) => `${f.pkg.name} ${f.pkg.version}`));
 
 const about = JSON.parse(read(path.join(work, "about.json")));
@@ -261,32 +263,34 @@ for (const license of licenses) {
 // ---------------------------------------------------------------------------------------------
 heading("Native libraries (C sources and static libraries shipped inside the crates above)");
 
-// name -> 同梱物。files は crate のディレクトリからの相対パス、vendor は vendor-licenses の
-// 名前を crate の version から引く関数。null は同梱物が無いことを確かめた crate
+// name -> what the crate ships. files are paths relative to the crate's directory; vendor is the
+// name in vendor-licenses, looked up from the crate's version. null means the crate was checked
+// and ships nothing
 const NATIVE = {
   "libgit2-sys": (found) =>
     found.features.includes("vendored")
       ? {
           library: "libgit2",
-          // libgit2 は GPL-2.0 に linking exception が付いたもの。COPYING は libgit2 が
-          // 同梱する依存 (pcre2 / llhttp / xdiff 等) のライセンスもまとめて含む
+          // libgit2 is GPL-2.0 with a linking exception. COPYING also contains the licenses
+          // of the dependencies libgit2 bundles (pcre2 / llhttp / xdiff and others)
           license: "GPL-2.0-only with the libgit2 linking exception",
           files: ["libgit2/COPYING"],
         }
       : null,
-  // Apple のターゲットでは OS の libz にリンクし、Windows ではこのソースから静的にビルドされる
+  // Links the OS's libz on Apple targets; on Windows it is built statically from this source
   "libz-sys": (found) =>
     found.triples.some((t) => t.includes("windows"))
       ? { library: "zlib", license: "Zlib", files: ["src/zlib/LICENSE"], only: "Windows" }
       : null,
-  // BoringSSL 由来の C / アセンブリと fiat-crypto の生成コードを crate 内でビルドしてリンクする
+  // Builds and links C / assembly taken from BoringSSL and code generated by fiat-crypto
   ring: () => ({
     library: "BoringSSL and fiat-crypto (C and assembly built by ring)",
     license: "Apache-2.0 AND ISC",
     files: ["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits", "third_party/fiat/LICENSE"],
   }),
-  // WebView2LoaderStatic.lib (Microsoft の WebView2 SDK) が静的にリンクされる。crate は本文を
-  // 同梱していないので、SDK の NuGet package の LICENSE.txt / NOTICE.txt を vendor-licenses に置く
+  // WebView2LoaderStatic.lib (Microsoft's WebView2 SDK) is linked statically. The crate does not
+  // include the license text, so the SDK NuGet package's LICENSE.txt / NOTICE.txt are in
+  // vendor-licenses
   "webview2-com-sys": (found) => {
     const sdk = { "0.39.1": "1.0.3800.47" }[found.pkg.version];
     if (!sdk) {
@@ -303,8 +307,8 @@ const NATIVE = {
     };
   },
 };
-// links や -sys を持つが、第三者のネイティブコードを同梱しない crate (OS の API への binding、
-// crate 自身の C、ビルド用のメタデータとしての links)
+// Crates with links or -sys that ship no third-party native code (bindings to OS APIs, the
+// crate's own C, links used as build metadata)
 const NO_BUNDLED_NATIVE = new Set([
   "core-foundation-sys",
   "defmt",

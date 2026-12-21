@@ -1,27 +1,29 @@
-//! THIRD-PARTY-NOTICES.txt が依存の更新に追いついているかのテスト。依存を上げたのに
-//! `pnpm notices` を流し忘れると落ちる。
+//! Tests that THIRD-PARTY-NOTICES.txt keeps up with dependency updates. They fail when a dependency
+//! is upgraded and `pnpm notices` is not run.
 
 const NOTICES: &str = include_str!("../../THIRD-PARTY-NOTICES.txt");
 const CARGO_TOML: &str = include_str!("../Cargo.toml");
 const CARGO_LOCK: &str = include_str!("../Cargo.lock");
 const PNPM_LOCK: &str = include_str!("../../pnpm-lock.yaml");
 
-/// dependencies のうち bundle に入らないもの (ビルドツールと、Rust 側からしか使わない plugin)
+/// dependencies that do not go into the bundle (build tools, and plugins used only from Rust)
 const NPM_NOT_BUNDLED: [&str; 2] = ["@tailwindcss/vite", "@tauri-apps/plugin-opener"];
-/// devDependencies のまま bundle に入るもの (svelte / kit の runtime と、vite が差し込む helper)
+/// devDependencies that still go into the bundle (the svelte / kit runtime, and helpers that vite
+/// injects)
 const NPM_BUNDLED_DEV: [&str; 3] = ["svelte", "@sveltejs/kit", "vite"];
 
-/// Windows の checkout は autocrlf で CRLF になるので、行末を揃えてから読む
+/// A Windows checkout gets CRLF from autocrlf, so normalise line endings before reading
 fn lf(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// notices の `section` 節 ("JavaScript" / "Rust crates") の "Used by:" に並ぶ (名前, version)。
-/// エントリは区切り線 → `License: ...` → 空行 → "Used by:" の並びなので、その並びだけを読む
-/// (同梱された本文に同じ字面があっても数えない)
+/// (name, version) pairs listed under "Used by:" in the notices' `section` ("JavaScript" /
+/// "Rust crates"). An entry is a separator line → `License: ...` → a blank line → "Used by:", so
+/// only that sequence is read (the same words inside a bundled license text do not count)
 fn listed(section: &str) -> Vec<(String, String)> {
-    // 節の見出しは `#` 80 個の行に挟まれている。`\n# ` だけで切ると、同梱された本文の
-    // Markdown の見出し (vite の LICENSE.md 等) でも切れて、その後ろのエントリが検査から漏れる
+    // Section headings sit between lines of 80 `#`. Splitting on `\n# ` alone would also split at
+    // Markdown headings in bundled texts (vite's LICENSE.md etc.), and the entries after them would
+    // escape the check
     let notices = lf(NOTICES);
     let rule = format!("\n{}\n# ", "#".repeat(80));
     let text = notices
@@ -52,7 +54,8 @@ fn listed(section: &str) -> Vec<(String, String)> {
     packages
 }
 
-/// 配布物に入る直接依存。`[dependencies]` と `[target.*.dependencies]` の 1 行書式だけを見る
+/// Direct dependencies that ship. Only the one-line form in `[dependencies]` and
+/// `[target.*.dependencies]` is read
 fn direct_rust_dependencies() -> Vec<String> {
     let mut section = String::new();
     let mut names = Vec::new();
@@ -74,7 +77,7 @@ fn direct_rust_dependencies() -> Vec<String> {
     names
 }
 
-/// Cargo.lock の [[package]] の (name, version, dependencies の行)
+/// Cargo.lock's [[package]] entries as (name, version, dependencies lines)
 fn locked_rust_packages() -> Vec<(String, String, Vec<String>)> {
     lf(CARGO_LOCK)
         .split("[[package]]")
@@ -97,8 +100,8 @@ fn locked_rust_packages() -> Vec<(String, String, Vec<String>)> {
         .collect()
 }
 
-/// Cargo.lock が dagscape の直接依存 `name` に選んだ version。同じ crate が複数の version で
-/// 入っている時は、dagscape の dependencies に `name version` の形で書かれる
+/// The version Cargo.lock chose for dagscape's direct dependency `name`. When the same crate is in
+/// with several versions, dagscape's dependencies list it as `name version`
 fn resolved_rust_version(lock: &[(String, String, Vec<String>)], name: &str) -> String {
     let root = lock
         .iter()
@@ -123,8 +126,8 @@ fn resolved_rust_version(lock: &[(String, String, Vec<String>)], name: &str) -> 
     }
 }
 
-/// pnpm-lock.yaml の importers の `.` が `group` (dependencies / devDependencies) に選んだ
-/// (name, version)。`name:` → `specifier:` → `version:` の 3 行で並ぶ
+/// (name, version) pairs that pnpm-lock.yaml's importer `.` chose for `group` (dependencies /
+/// devDependencies). Each is three lines: `name:` → `specifier:` → `version:`
 fn resolved_npm_versions(group: &str) -> Vec<(String, String)> {
     let lock = lf(PNPM_LOCK);
     let importer = lock
@@ -143,7 +146,7 @@ fn resolved_npm_versions(group: &str) -> Vec<(String, String)> {
         } else if let Some(key) = line.strip_prefix("      ").filter(|rest| !rest.starts_with(' ')) {
             name = key.trim_end_matches(':').trim_matches('\'').to_string();
         } else if let Some(version) = line.strip_prefix("        version: ") {
-            // peer 依存の括弧は notices の version には無い
+            // The peer dependency brackets are not part of the version in the notices
             let version = version.split('(').next().unwrap_or(version).trim();
             resolved.push((name.clone(), version.to_string()));
         }
@@ -215,7 +218,7 @@ fn notices_list_every_bundled_npm_package_at_the_locked_version() {
 
 #[test]
 fn notices_list_only_npm_packages_in_pnpm_lock() {
-    // Arrange: packages 節のキーは `name@version:` (scope 付きは引用符で囲まれる)
+    // Arrange: keys in the packages section are `name@version:` (quoted when scoped)
     let lock = lf(PNPM_LOCK);
     let listed = listed("JavaScript");
     assert!(listed.len() >= 5, "parsed notices: {listed:?}");

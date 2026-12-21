@@ -1,4 +1,4 @@
-//! .git 配下の ref の変化を監視して、フロントに "repo-changed" を送る。
+//! Watches the refs under .git and sends "repo-changed" to the frontend.
 
 use std::path::Path;
 use std::sync::mpsc;
@@ -10,15 +10,15 @@ use tauri::{AppHandle, Emitter};
 
 pub const EVENT: &str = "repo-changed";
 
-/// 連続するファイル操作 (commit は HEAD / refs / ORIG_HEAD を続けて書く) を 1 回にまとめる
+/// Merges a burst of file operations (a commit writes HEAD / refs / ORIG_HEAD in a row) into one
 const DEBOUNCE: Duration = Duration::from_millis(400);
 
-/// 返り値の watcher を drop すると監視が止まり、通知スレッドも終わる。
+/// Dropping the returned watcher stops watching and ends the notification thread.
 pub fn watch(repo: &Repository, app: AppHandle) -> Result<RecommendedWatcher, String> {
     let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
     let mut watcher = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
 
-    // worktree では HEAD が各 worktree の gitdir に、refs は共通の commondir にある
+    // In a worktree, HEAD is in that worktree's gitdir and refs are in the shared commondir
     let gitdir = repo.path().to_path_buf();
     let common = repo.commondir().to_path_buf();
     watcher

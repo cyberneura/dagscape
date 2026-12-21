@@ -1,5 +1,5 @@
-# アプリに include_str! で埋め込むライセンス本文。Windows の autocrlf で CRLF にすると、
-# 配布物の本文と生成スクリプトの出力 (--check) が環境で変わる
+# License texts embedded in the app with include_str!. If Windows autocrlf turns them into CRLF,
+# the shipped text and the generator script's output (--check) depend on the machine
 LICENSE text eol=lf
 THIRD-PARTY-NOTICES.txt text eol=lf
 vendor-licenses/** text eol=lf

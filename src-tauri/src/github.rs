@@ -1,6 +1,6 @@
-//! リモートの URL から GitHub の Web URL (https://host/owner/repo) を作る。
+//! Builds the GitHub web URL (https://host/owner/repo) from a remote URL.
 
-/// GitHub でないホスト、owner/repo の形でないパスは None。
+/// None for hosts that are not GitHub and for paths not in the owner/repo form.
 pub fn web_url(remote_url: &str) -> Option<String> {
     let (host, path, ssh) = split_host_path(remote_url.trim())?;
     let host = normalize_host(host, ssh)?;
@@ -14,8 +14,9 @@ pub fn web_url(remote_url: &str) -> Option<String> {
     Some(format!("https://{host}/{owner}/{repo}"))
 }
 
-/// `scheme://[user@]host[:port]/path` と scp 形式の `[user@]host:path` の両方を受ける。
-/// 3 つ目は ssh で接続する URL か (ホスト名が ~/.ssh/config の別名であり得るか)
+/// Accepts both `scheme://[user@]host[:port]/path` and the scp-like `[user@]host:path`.
+/// The third value tells whether the URL connects over ssh (so the host may be an alias in
+/// ~/.ssh/config)
 fn split_host_path(url: &str) -> Option<(&str, &str, bool)> {
     if let Some((scheme, rest)) = url.split_once("://") {
         if !matches!(scheme, "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git") {
@@ -23,7 +24,8 @@ fn split_host_path(url: &str) -> Option<(&str, &str, bool)> {
         }
         let (authority, path) = rest.split_once('/')?;
         let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        // ssh のポートは Web とは無関係。http(s) のポートは GitHub Enterprise の Web でもそのまま使う
+        // An ssh port has nothing to do with the web. An http(s) port is kept: GitHub Enterprise
+        // serves the web on it too
         let host = match scheme {
             "https" | "http" => host,
             _ => host.split_once(':').map_or(host, |(h, _)| h),
@@ -31,7 +33,7 @@ fn split_host_path(url: &str) -> Option<(&str, &str, bool)> {
         return Some((host, path, matches!(scheme, "ssh" | "git+ssh" | "ssh+git")));
     }
     let (authority, path) = url.split_once(':')?;
-    // Windows のドライブレター (C:\...) やローカルパスを除く
+    // Skip Windows drive letters (C:\...) and local paths
     if authority.len() < 2 || authority.contains('/') || authority.contains('\\') {
         return None;
     }
@@ -39,9 +41,10 @@ fn split_host_path(url: &str) -> Option<(&str, &str, bool)> {
     Some((host, path, true))
 }
 
-/// ssh では ~/.ssh/config で複数アカウントを使い分ける `github.com-work` / `github-work` のような
-/// 別名を github.com とみなす。`github-` 始まりでもドットを含めば実在のホスト (GitHub Enterprise)。
-/// それ以外で "github" を含むホストも GitHub Enterprise とみなしてそのまま使う。
+/// Over ssh, aliases such as `github.com-work` / `github-work`, used in ~/.ssh/config to switch
+/// between several accounts, count as github.com. A name starting with `github-` that contains a
+/// dot is a real host (GitHub Enterprise). Any other host containing "github" is also taken as
+/// GitHub Enterprise and used as is.
 fn normalize_host(host: &str, ssh: bool) -> Option<String> {
     let host = host.to_ascii_lowercase();
     let alias = ssh && (host.starts_with("github.com-") || (host.starts_with("github-") && !host.contains('.')));

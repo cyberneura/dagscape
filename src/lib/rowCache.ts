@@ -1,10 +1,11 @@
 import { api, type Row } from "./api";
 
 const CHUNK = 256;
-// 10 万行を全部スクロールしても WebView に全履歴が溜まらないよう、使っていないチャンクから捨てる
+// Drop unused chunks so that scrolling through 100k rows does not pile the whole history up in the
+// WebView
 const MAX_CHUNKS = 48;
 
-/// 行をチャンク単位で IPC 取得してキャッシュする。表示側は可視範囲だけ ensure すればよい。
+/// Fetches rows over IPC in chunks and caches them. The view only has to ensure the visible range.
 export class RowCache {
   private chunks = new Map<number, Row[]>();
   private pending = new Map<number, Promise<void>>();
@@ -21,7 +22,7 @@ export class RowCache {
     return chunk?.[index % CHUNK];
   }
 
-  /// [start, end) を使えるようにする。既に揃っていれば何も取らない。
+  /// Makes [start, end) available. Fetches nothing if it is already there.
   async ensure(start: number, end: number): Promise<void> {
     start = Math.max(0, start);
     end = Math.min(this.total, end);
@@ -47,7 +48,7 @@ export class RowCache {
     this.evict(Math.floor(start / CHUNK), Math.floor((end - 1) / CHUNK));
   }
 
-  /// [keepFrom, keepTo] のチャンク以外を、最後に読まれたのが古い順に捨てる
+  /// Drops chunks outside [keepFrom, keepTo], least recently read first
   private evict(keepFrom: number, keepTo: number): void {
     if (this.chunks.size <= MAX_CHUNKS) return;
     const candidates = [...this.chunks.keys()]

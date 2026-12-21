@@ -19,21 +19,22 @@
   let scroller = $state<HTMLDivElement | undefined>();
   let canvas = $state<HTMLCanvasElement | undefined>();
   let scrollTop = $state(0);
-  // 横スクロールした時に、外側に置いた Canvas を行と同じだけずらす
+  // On horizontal scroll, shift the Canvas (which sits outside) by the same amount as the rows
   let scrollLeft = $state(0);
   let height = $state(0);
-  // 行の取得が終わるたびに増やして、行と Canvas を描き直す
+  // Bumped each time a row fetch finishes, to redraw the rows and the Canvas
   let tick = $state(0);
 
   const total = $derived(cache.total);
-  // グラフ全体を描くのに要る幅。列幅はこれを上限に、既定 TARGET_GRAPH_W で切り、ドラッグで広げられる
+  // Width needed to draw the whole graph. The column width is capped by it, cut at TARGET_GRAPH_W
+  // by default, and can be widened by dragging
   const naturalW = $derived(graphWidth(maxLanes));
   let graphColW = $state(0);
   const graphW = $derived(
     Math.min(naturalW, graphColW > 0 ? Math.max(graphColW, MIN_GRAPH_W) : TARGET_GRAPH_W),
   );
   const laneW = $derived(laneWidth(maxLanes));
-  // 行の部分の高さ (ヘッダを除く)
+  // Height of the rows area (without the header)
   const viewH = $derived(Math.max(0, height - HEADER_H));
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW_H)));
   const last = $derived(Math.min(total - 1, Math.ceil((scrollTop + viewH) / ROW_H)));
@@ -50,7 +51,7 @@
     const l = last;
     if (c.total === 0 || f > l) return;
     let cancelled = false;
-    // 線は行の間にあるので、前後 1 行ずつ余分に取る
+    // Lines sit between rows, so fetch one extra row on each side
     c.ensure(f - 1, l + 2).then(() => {
       if (!cancelled) tick++;
     });
@@ -199,7 +200,7 @@
         <div class="w-16 shrink-0">SHA</div>
       </div>
       {#each rows as { i, row } (i)}
-        <!-- キーボード操作 (矢印 / PageUp / Home 等) は +page.svelte が window で受けている -->
+        <!-- Keyboard input (arrows / PageUp / Home etc.) is handled on window in +page.svelte -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <div
           class="absolute right-0 left-0 flex items-center text-[13px] {i === selected

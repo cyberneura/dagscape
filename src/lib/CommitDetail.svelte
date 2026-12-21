@@ -194,7 +194,7 @@
     };
   });
 
-  // 削除されたファイル・削除行は、このコミットには無いので第 1 親の版を開く
+  // Deleted files and deleted lines are not in this commit, so open the first parent's version
   function fileLinks(d: CommitDetail, file: FileChange, line?: DiffLine): LinkItem[] {
     const parent = d.parents[0] ?? null;
     const oldPath = file.old_path ?? file.path;
