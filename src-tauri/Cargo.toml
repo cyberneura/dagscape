@@ -29,6 +29,12 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 notify = "8"
 tauri-plugin-updater = "2.14.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the tree through tao; used to see ⌘Q before the menu does (src/quit.rs)
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+block2 = "0.6.2"
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

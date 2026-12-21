@@ -3,6 +3,8 @@ mod github;
 mod graph;
 #[cfg(test)]
 mod notices_tests;
+#[cfg(target_os = "macos")]
+mod quit;
 mod repo;
 mod update;
 mod watcher;
@@ -359,6 +361,21 @@ fn about_metadata<R: Runtime>(app: &AppHandle<R>) -> AboutMetadata<'static> {
     }
 }
 
+/// Puts `quit::menu_item` where Menu::default's Quit (a `terminate:` item) was.
+#[cfg(target_os = "macos")]
+fn replace_quit<R: Runtime>(app: &AppHandle<R>, app_menu: &Submenu<R>) -> tauri::Result<()> {
+    let position = app_menu.items()?.iter().position(|item| {
+        item.as_predefined_menuitem()
+            .and_then(|item| item.text().ok())
+            .is_some_and(|text| text.starts_with("Quit"))
+    });
+    if let Some(position) = position {
+        app_menu.remove_at(position)?;
+        app_menu.insert(&quit::menu_item(app)?, position)?;
+    }
+    Ok(())
+}
+
 /// Replaces Menu::default's About (item 0 of the app menu on macOS, item 0 of Help elsewhere) with
 /// one that has the build date.
 /// The default label on Windows is `&About` with the mnemonic, and text() returns it as is, so
@@ -430,6 +447,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             app_menu.insert(&check_updates, 2)?;
             app_menu.insert(&PredefinedMenuItem::separator(app)?, 3)?;
             app_menu.insert(&install, 4)?;
+            replace_quit(app, &app_menu)?;
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -471,6 +489,11 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .setup(|_app| {
+            #[cfg(target_os = "macos")]
+            quit::watch_command_q(_app.handle());
+            Ok(())
+        })
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
@@ -491,6 +514,9 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 if id == MENU_INSTALL_CLI {
                     install_cli(app.clone());
+                } else if id == quit::MENU_ID {
+                    // Only a click: the item has no shortcut (see quit::menu_item)
+                    app.exit(0);
                 }
             }
         })
