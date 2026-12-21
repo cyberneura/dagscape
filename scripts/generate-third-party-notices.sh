@@ -205,6 +205,31 @@ for (const p of packageById.values()) {
   crateDirs.set(`${p.name} ${p.version}`, path.dirname(p.manifest_path));
 }
 
+// 配布物に入る (通常依存で辿れる) package だけを、ターゲットごとに集める
+const shipped = new Map(); // id -> { pkg, features, triples }
+for (const m of metadata) {
+  const nodes = new Map(m.resolve.nodes.map((n) => [n.id, n]));
+  const stack = [...m.workspace_members];
+  const seen = new Set();
+  while (stack.length) {
+    const id = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const node = nodes.get(id);
+    const found = shipped.get(id) ?? { pkg: packageById.get(id), features: node.features, triples: [] };
+    found.triples.push(m.triple);
+    shipped.set(id, found);
+    for (const dep of node.deps) {
+      if (dep.dep_kinds.some((kind) => kind.kind === null)) stack.push(dep.pkg);
+    }
+  }
+}
+
+// cargo-about は全ターゲットの依存をまとめて解決するので、A は Windows だけ・A の依存 B は Unix だけ、
+// のようにどのターゲットにも入らない B を拾う (tauri-plugin-updater → zip → nix)。ターゲットごとに
+// 辿った結果に無いものは配布物に入らない
+const shippedCrates = new Set([...shipped.values()].map((f) => `${f.pkg.name} ${f.pkg.version}`));
+
 const about = JSON.parse(read(path.join(work, "about.json")));
 const licenses = about.licenses
   .map((license) => ({
@@ -212,6 +237,7 @@ const licenses = about.licenses
     users: license.used_by
       .map((u) => u.crate)
       .filter((crate) => !ownCrates.has(crate.name))
+      .filter((crate) => shippedCrates.has(`${crate.name} ${crate.version}`))
       .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)),
   }))
   .filter((license) => license.users.length > 0);
@@ -235,26 +261,6 @@ for (const license of licenses) {
 // ---------------------------------------------------------------------------------------------
 heading("Native libraries (C sources and static libraries shipped inside the crates above)");
 
-// 配布物に入る (通常依存で辿れる) package だけを、ターゲットごとに集める
-const shipped = new Map(); // id -> { pkg, features, triples }
-for (const m of metadata) {
-  const nodes = new Map(m.resolve.nodes.map((n) => [n.id, n]));
-  const stack = [...m.workspace_members];
-  const seen = new Set();
-  while (stack.length) {
-    const id = stack.pop();
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const node = nodes.get(id);
-    const found = shipped.get(id) ?? { pkg: packageById.get(id), features: node.features, triples: [] };
-    found.triples.push(m.triple);
-    shipped.set(id, found);
-    for (const dep of node.deps) {
-      if (dep.dep_kinds.some((kind) => kind.kind === null)) stack.push(dep.pkg);
-    }
-  }
-}
-
 // name -> 同梱物。files は crate のディレクトリからの相対パス、vendor は vendor-licenses の
 // 名前を crate の version から引く関数。null は同梱物が無いことを確かめた crate
 const NATIVE = {
@@ -273,6 +279,12 @@ const NATIVE = {
     found.triples.some((t) => t.includes("windows"))
       ? { library: "zlib", license: "Zlib", files: ["src/zlib/LICENSE"], only: "Windows" }
       : null,
+  // BoringSSL 由来の C / アセンブリと fiat-crypto の生成コードを crate 内でビルドしてリンクする
+  ring: () => ({
+    library: "BoringSSL and fiat-crypto (C and assembly built by ring)",
+    license: "Apache-2.0 AND ISC",
+    files: ["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits", "third_party/fiat/LICENSE"],
+  }),
   // WebView2LoaderStatic.lib (Microsoft の WebView2 SDK) が静的にリンクされる。crate は本文を
   // 同梱していないので、SDK の NuGet package の LICENSE.txt / NOTICE.txt を vendor-licenses に置く
   "webview2-com-sys": (found) => {
@@ -299,11 +311,14 @@ const NO_BUNDLED_NATIVE = new Set([
   "dirs-sys",
   "fsevent-sys",
   "objc2-exception-helper",
+  "security-framework-sys",
+  "system-configuration-sys",
   "tauri",
   "tauri-plugin-dialog",
   "tauri-plugin-fs",
   "tauri-plugin-opener",
   "tauri-plugin-store",
+  "tauri-plugin-updater",
   "windows-sys",
 ]);
 

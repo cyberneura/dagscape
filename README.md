@@ -38,6 +38,8 @@ Website: https://www.cyberneura.com/app/dagscape
 - Reloads automatically when `.git/HEAD`, `packed-refs` or anything under `refs/` changes.
 - Open a repository from the menu (⌘O), by dropping a folder onto the window, from the recent
   list, or from the command line: `dagscape /path/to/repo`.
+- **Dagscape → Check for Updates…** (**Help → Check for Updates…** on Windows) downloads and
+  installs a new version and restarts. Dagscape never checks by itself.
 
 ## Command line (macOS)
 
@@ -88,7 +90,9 @@ pnpm notices            # regenerate THIRD-PARTY-NOTICES.txt
 
 `pnpm release [patch|minor|major]` bumps the version in `src-tauri/tauri.conf.json` and
 `package.json`, commits and pushes to `main`. The GitHub Actions workflow builds a signed and
-notarized universal dmg for macOS and an NSIS installer for Windows and publishes the Release.
+notarized universal dmg for macOS and an NSIS installer for Windows, plus the signed update files
+and `latest.json` that Check for Updates reads, and publishes the Release. The update signing key
+must be in the `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets.
 
 ## License
 
