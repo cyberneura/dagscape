@@ -137,6 +137,7 @@ cd src-tauri && cargo test         # Rust unit tests (graph layout, repo access,
 pnpm tauri build                   # release bundle
 pnpm tauri build --debug --bundles app   # quick .app for manual testing
 pnpm notices                       # regenerate THIRD-PARTY-NOTICES.txt (`--check` in CI)
+pnpm local-deploy                  # build, sign, notarize, staple, install in /Applications (macOS)
 pnpm release [patch|minor|major]   # bump version, push, watch the release workflow
 ```
 
@@ -195,6 +196,15 @@ build the new version with `TAURI_SIGNING_PRIVATE_KEY=<file>` and a `--config` f
 key's `pubkey`, and the old one with a lower `version`, an `http://127.0.0.1:<port>/latest.json`
 endpoint and `dangerousInsecureTransportProtocol: true`. Serve `latest.json` from
 `scripts/make-latest-json.sh` and the `.app.tar.gz`.
+
+## Local install
+
+`pnpm local-deploy` (also "Build and install locally" in `.j-menu.yaml`) builds the .app signed with
+`Developer ID Application: Cyberneura K.K.`, notarizes and staples it once with the Keychain profile
+`cyberneura-notary` (`NOTARY_PROFILE` overrides it; Tauri's own notarization is switched off by
+unsetting `APPLE_*`), and swaps it into `/Applications` with `mv` from a staging folder on the same
+volume, restoring the previous app if that fails. It checks the notary credentials before building.
+Running Dagscape processes are not stopped. macOS only.
 
 ## Release
 
