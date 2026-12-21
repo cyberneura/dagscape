@@ -36,6 +36,7 @@ dagscape/
     ├── repo.rs                    # git2: refs, revwalk, rows, commit detail, file diff, search
     ├── github.rs                  # Remote URL (https / ssh / scp-like) → GitHub web URL
     ├── graph.rs                   # Lane layout (pure, unit-tested, no git dependency)
+    ├── quit.rs                    # macOS: ⌘Q asks before quitting (NSEvent monitor), Quit item
     ├── update.rs                  # Check for Updates… (tauri-plugin-updater, all in Rust)
     └── watcher.rs                 # notify watcher on .git → "repo-changed" event
 ```
@@ -148,6 +149,23 @@ repository; the bare executable would tie the GUI to the terminal). `dagscape --
 the licenses in either mode.
 
 Launch with a repository from the shell: `src-tauri/target/debug/bundle/macos/Dagscape.app/Contents/MacOS/dagscape /path/to/repo`.
+
+## Quit
+
+On macOS, ⌘Q does not quit at once. `quit.rs` installs an `NSEvent` local monitor in `setup` (main
+thread); AppKit runs it inside `sendEvent:` before key equivalents reach the menu, and it consumes
+⌘Q. The first press shows a "Quit Dagscape?" sheet on the main window (Quit / Cancel); a second ⌘Q
+while it is open quits; key repeats are ignored so holding ⌘Q does not answer it. When the main window
+already has a sheet (the folder picker, an update prompt), ⌘Q is consumed without asking, because the
+question would queue unseen behind it. ⌘Q is recognised by the character ⌘ produces, like the menu
+("Dvorak - QWERTY ⌘" differs from the unmodified character), or by the Q key position when that
+character is not ASCII (non-Latin layouts).
+
+The app menu's default Quit (`terminate:`, which cannot tell a key from a click) is replaced by a
+`MenuItem` without a shortcut that calls `app.exit(0)`. Leaving the shortcut off is deliberate: a ⌘Q
+the monitor never sees (a menu being tracked, a monitor that failed to install) then does nothing
+instead of quitting unasked. The Dock's Quit, logging out and shutting down go through `terminate:`
+and are not asked. Windows and Linux keep their default behaviour.
 
 ## Updates
 
