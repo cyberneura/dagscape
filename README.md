@@ -84,6 +84,7 @@ pnpm check              # svelte-check
 cd src-tauri && cargo test
 pnpm tauri build        # release bundle
 pnpm notices            # regenerate THIRD-PARTY-NOTICES.txt
+pnpm local-deploy       # macOS: build, sign, notarize and install in /Applications
 ```
 
 ## Release

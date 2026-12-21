@@ -1,0 +1,13 @@
+menu:
+  - title: Tauri dev
+    shell: pnpm tauri dev
+  - title: Check (svelte-check)
+    shell: pnpm check
+  - title: Rust tests
+    shell: pnpm build && cd src-tauri && cargo test
+    help: The frontend is built first because tauri-build needs ../build.
+  - title: Regenerate THIRD-PARTY-NOTICES.txt
+    shell: pnpm notices
+  - title: Build and install locally
+    shell: pnpm local-deploy
+    help: Build, sign, notarize and staple the .app, then install it in /Applications.
