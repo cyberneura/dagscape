@@ -377,7 +377,7 @@ const MENU_RELOAD: &str = "reload-repo";
 const MENU_FIND: &str = "find";
 
 /// 既定メニューの File に Open / Reload / Find を足す。File が無いプラットフォームでは先頭に File を作る。
-/// Check for Updates… と Third-Party Licenses は macOS ではアプリメニューの About の直下、ほかでは Help の About の後。
+/// Third-Party Licenses と Check for Updates… はこの順で、macOS ではアプリメニューの About の直下、ほかでは Help の About の後。
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Repository…", true, Some("CmdOrCtrl+O"))?;
     let reload = MenuItem::with_id(app, MENU_RELOAD, "Reload", true, Some("CmdOrCtrl+R"))?;
@@ -415,8 +415,8 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         // Menu::default はアプリメニューを先頭に置き、その 0 番目が About
         if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu().cloned()) {
             replace_about(app, &app_menu)?;
-            app_menu.insert(&check_updates, 1)?;
-            app_menu.insert(&licenses, 2)?;
+            app_menu.insert(&licenses, 1)?;
+            app_menu.insert(&check_updates, 2)?;
             app_menu.insert(&PredefinedMenuItem::separator(app)?, 3)?;
             app_menu.insert(&install, 4)?;
         }

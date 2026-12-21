@@ -151,7 +151,8 @@ Launch with a repository from the shell: `src-tauri/target/debug/bundle/macos/Da
 
 ## Updates
 
-Check for Updates… (macOS app menu under About; Help on Windows) is the only check: there is no
+Check for Updates… (macOS app menu, after About and Third-Party Licenses; Help on Windows, in the
+same order) is the only check: there is no
 automatic one. `update.rs` does it all in Rust, so the webview has no updater permission: it reads
 `plugins.updater.endpoints` in `tauri.conf.json` (`releases/latest/download/latest.json`), asks
 "Install and Restart / Later", downloads with the progress in the menu item's own label (disabled
