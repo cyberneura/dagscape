@@ -4,6 +4,7 @@ use std::time::Duration;
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_store::StoreExt;
 use tauri_plugin_updater::UpdaterExt;
 
 pub const MENU_ID: &str = "check-for-updates";
@@ -86,9 +87,19 @@ async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let state = app.state::<UpdateMenu<R>>();
     state.show("Checking for Updates…", false);
 
+    // The plugin's default hook runs cleanup_before_exit before the NSIS installer starts. When
+    // the installer then fails to start, download_and_install returns an error into an app
+    // whose windows and plugins were already torn down. Saving the settings is all that has to
+    // happen before the process exits
+    let store_app = app.clone();
     let update = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
+        .on_before_exit(move || {
+            if let Some(store) = store_app.get_store("settings.json") {
+                let _ = store.save();
+            }
+        })
         .build()
         .map_err(|e| format!("Could not check for updates: {e}"))?
         .check()

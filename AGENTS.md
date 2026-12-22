@@ -179,7 +179,7 @@ automatic one. `update.rs` does it all in Rust, so the webview has no updater pe
 while it runs), verifies against `plugins.updater.pubkey` (with `requireSignedVersion`, so a signature whose trusted comment lacks `version:` or names another version is refused), then on macOS starts the new version on
 the open repository with `cli::launch_app` and exits (`AppHandle::restart()` would reuse the original
 arguments, so `dagscape A` followed by opening B came back on A; with nothing open it still restarts).
-On Windows the plugin runs the NSIS installer, which restarts the app with the original arguments
+On Windows the plugin runs the NSIS installer, which restarts the app with the original arguments. Before it starts the installer, only `settings.json` is saved: the plugin's default hook (`cleanup_before_exit`) would tear the windows and plugins down first, leaving a broken app if the installer then fails to start
 (the plugin does not let them be replaced), and exits the process. The dialogs get the main window as parent: without one, rfd shows a
 `CFUserNotification` system alert that is not tied to the window (and can open on another display).
 
