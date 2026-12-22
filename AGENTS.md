@@ -174,7 +174,8 @@ Check for Updates… (macOS app menu, after About and Third-Party Licenses; Help
 same order) is the only check: there is no
 automatic one. `update.rs` does it all in Rust, so the webview has no updater permission: it reads
 `plugins.updater.endpoints` in `tauri.conf.json` (`releases/latest/download/latest.json`), asks
-"Install and Restart / Later", downloads with the progress in the menu item's own label (disabled
+"Install and Restart / Later" (on macOS only when running from `Dagscape.app`: outside a bundle, as under
+`pnpm tauri dev`, the plugin would replace the executable's folder, so it shows an error instead), downloads with the progress in the menu item's own label (disabled
 while it runs), verifies against `plugins.updater.pubkey` (with `requireSignedVersion`, so a signature whose trusted comment lacks `version:` or names another version is refused), then on macOS starts the new version on
 the open repository with `cli::launch_app` and exits (`AppHandle::restart()` would reuse the original
 arguments, so `dagscape A` followed by opening B came back on A; with nothing open it still restarts).
