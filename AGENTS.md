@@ -175,7 +175,7 @@ same order) is the only check: there is no
 automatic one. `update.rs` does it all in Rust, so the webview has no updater permission: it reads
 `plugins.updater.endpoints` in `tauri.conf.json` (`releases/latest/download/latest.json`), asks
 "Install and Restart / Later", downloads with the progress in the menu item's own label (disabled
-while it runs), verifies against `plugins.updater.pubkey`, then on macOS starts the new version on
+while it runs), verifies against `plugins.updater.pubkey` (with `requireSignedVersion`, so a signature whose trusted comment lacks `version:` or names another version is refused), then on macOS starts the new version on
 the open repository with `cli::launch_app` and exits (`AppHandle::restart()` would reuse the original
 arguments, so `dagscape A` followed by opening B came back on A; with nothing open it still restarts).
 On Windows the plugin runs the NSIS installer, which restarts the app with the original arguments
@@ -217,7 +217,7 @@ kept in 1Password: losing it means installed apps can no longer be updated). tau
 `latest.json` is off (`includeUpdaterJson: false`): both matrix legs read, extend and re-upload it
 without a lock, so one platform can vanish. The publish job instead downloads the draft's update files
 and `.sig`s, and `scripts/make-latest-json.sh` verifies every signature against `plugins.updater.pubkey`
-(key id, Ed25519 over the file, trusted comment) before writing it; then it is attached and the Release
+(key id, Ed25519 over the file, trusted comment, and a `version:` in it equal to the release) before writing it; then it is attached and the Release
 published. Publishing marks the Release Latest only when no newer version is Latest already, since
 Check for Updates follows `releases/latest`. Because tauri-action picks a Release by tag without
 looking at `draft`, the build job refuses to upload when `v<version>` is already published (a re-run
