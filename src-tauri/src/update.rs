@@ -70,6 +70,18 @@ pub fn check<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// The plugin replaces `<name>.app` when the executable is in `Contents/MacOS`, and otherwise the
+/// executable's own folder: under `pnpm tauri dev` that is `target/debug`.
+#[cfg(any(target_os = "macos", test))]
+fn is_app_bundle_executable(exe: &std::path::Path) -> bool {
+    let macos = exe.parent();
+    let contents = macos.and_then(|p| p.parent());
+    let bundle = contents.and_then(|p| p.parent());
+    macos.and_then(|p| p.file_name()).is_some_and(|n| n == "MacOS")
+        && contents.and_then(|p| p.file_name()).is_some_and(|n| n == "Contents")
+        && bundle.and_then(|p| p.extension()).is_some_and(|e| e == "app")
+}
+
 async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let state = app.state::<UpdateMenu<R>>();
     state.show("Checking for Updates…", false);
@@ -90,6 +102,14 @@ async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             .show(|_| {});
         return Ok(());
     };
+
+    #[cfg(target_os = "macos")]
+    if !tauri::utils::platform::current_exe().is_ok_and(|exe| is_app_bundle_executable(&exe)) {
+        return Err(format!(
+            "Dagscape {} is available, but this copy does not run from Dagscape.app, so it cannot be replaced.",
+            update.version
+        ));
+    }
 
     let question = format!(
         "Dagscape {} is available. You have {}.\n\nDownload it, install it and restart Dagscape now?",
@@ -144,4 +164,43 @@ async fn run<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         }
     }
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_app_bundle_executable;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_the_executable_inside_an_app_bundle() {
+        // Arrange
+        let exe = Path::new("/Applications/Dagscape.app/Contents/MacOS/dagscape");
+
+        // Act
+        let result = is_app_bundle_executable(exe);
+
+        // Assert
+        assert!(result);
+    }
+
+    #[test]
+    fn rejects_development_and_bare_executables() {
+        // Arrange
+        let outside = [
+            "/repo/src-tauri/target/debug/dagscape",
+            "/usr/local/bin/dagscape",
+            "/tmp/Contents/MacOS/dagscape",
+            "/tmp/Dagscape/Contents/MacOS/dagscape",
+            "dagscape",
+        ];
+
+        // Act
+        let accepted: Vec<&str> = outside
+            .into_iter()
+            .filter(|p| is_app_bundle_executable(Path::new(p)))
+            .collect();
+
+        // Assert
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+    }
 }
