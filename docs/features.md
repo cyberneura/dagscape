@@ -8,6 +8,7 @@ graph that you can scroll through. This page shows what you can do with it. The 
 
 - [See every branch and tag in one graph](#see-every-branch-and-tag-in-one-graph)
 - [Read a commit: files, line counts and diffs](#read-a-commit-files-line-counts-and-diffs)
+- [Compare two commits, branches or tags](#compare-two-commits-branches-or-tags)
 - [See what changed inside a submodule](#see-what-changed-inside-a-submodule)
 - [Look at images, video, audio and PDFs in a commit](#look-at-images-video-audio-and-pdfs-in-a-commit)
 - [Jump to a branch or tag from the sidebar](#jump-to-a-branch-or-tag-from-the-sidebar)
@@ -36,6 +37,20 @@ and Home / End.
 Select a commit to see its message, author and committer, and parents (click one to jump to it). Below that are the
 changed files with the lines added and removed, and the diff of the file you choose. Renamed files are shown as
 renames, with the old and new path.
+
+## Compare two commits, branches or tags
+
+Right-click a commit, or a branch or tag in the graph or the sidebar, and choose **Set as Compare Base**. The commit
+gets a "Compare base" mark. Then right-click another one and choose **Compare with …**: the detail shows both commits,
+the files that differ between them, and the diff of the file you choose. Images are shown from the same two commits.
+**Swap** turns the comparison around; Esc or **End Comparison** goes back to the commit, and so does selecting
+another commit.
+
+This is the direct difference between the two (`git diff A B`), not the changes since they split. It works without
+GitHub.
+
+For a merge commit, **diff** next to each parent shows what the merge changed from that parent. Without it, the
+detail shows the changes from the first parent, as for every commit.
 
 ## See what changed inside a submodule
 

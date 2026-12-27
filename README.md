@@ -15,6 +15,7 @@ Website: https://www.cyberneura.com/app/dagscape
 - **Every branch and tag in one graph.** Local and remote branches, tags and HEAD, from the start. git/git (86,000+
   commits) opens in under a second.
 - **Read a commit**: message, parents, changed files with +/- counts, renames, and the diff of each file.
+- **Compare any two commits**, branches or tags: the files that differ and the diff of each.
 - **See inside a submodule update**: both commits, the commits in between and the diff, and open the submodule in
   its own window.
 - **Preview images, video, audio and PDFs** in a commit, old and new side by side.
@@ -30,6 +31,9 @@ Website: https://www.cyberneura.com/app/dagscape
   with 100k+ commits scroll smoothly.
 - Commit details: message, author / committer, parents (click to jump), changed files with
   +/- counts, unified diff per file. Renames are detected.
+- Compare two commits: right-click one (or a branch or tag) and choose **Set as Compare Base**, then
+  right-click another and choose **Compare with …**. The difference is the direct one, `git diff A B`.
+  For a merge commit, **diff** next to a parent shows what changed from that parent.
 - A submodule update shows what moved inside the submodule, not just two hashes: both commits
   (date, author, committer, branches, tags, message), the commits in between and the diff. The
   submodule opens in a new window with one click.
@@ -67,6 +71,7 @@ Each call opens a new window, because a Dagscape process shows one repository.
 | PageUp / PageDown, Home / End | Move through the list |
 | Enter / Shift+Enter (in search) | Next / previous hit |
 | Esc (in search) | Clear search |
+| Esc (when comparing) | End the comparison |
 
 ## Install
 

@@ -44,6 +44,11 @@ export class GitHub {
     return this.defaultWeb && `${this.defaultWeb}/commit/${oid}`;
   }
 
+  /** GitHub's two-dot comparison: the direct diff of the two commits, as shown here. */
+  compareUrl(base: string, oid: string): string | null {
+    return this.defaultWeb && `${this.defaultWeb}/compare/${base}..${oid}`;
+  }
+
   fileUrl(oid: string, path: string, line?: number | null): string | null {
     if (!this.defaultWeb) return null;
     return `${this.defaultWeb}/blob/${oid}/${encodePath(path)}${line ? `#L${line}` : ""}`;
@@ -75,29 +80,37 @@ export interface LinkItem {
   url: string | null | Promise<string | null>;
 }
 
+export interface ActionItem {
+  text: string;
+  action: () => void;
+}
+
 // popup() resolves as soon as the menu is shown, so close() before a choice would lose the action.
 // Close the previous menu when the next one opens, so at most one stays on the Rust side
 let lastMenu: Menu | null = null;
 
-// With no URL at all, leave it to the webview's default menu.
+// With nothing to offer (no action, and no URL because the remote is not on GitHub), leave it to
+// the webview's default menu.
 // Replacing the default menu loses Copy, so add it when text is selected
-export async function showLinkMenu(e: MouseEvent, items: LinkItem[]): Promise<void> {
-  const links = items.filter((i) => i.url !== null);
-  if (links.length === 0) return;
+export async function showContextMenu(e: MouseEvent, links: LinkItem[], actions: ActionItem[] = []): Promise<void> {
+  const openable = links.filter((i) => i.url !== null);
+  if (openable.length === 0 && actions.length === 0) return;
   e.preventDefault();
   e.stopPropagation();
   const hasSelection = (window.getSelection()?.toString() ?? "") !== "";
+  const groups = [
+    hasSelection ? [{ item: "Copy" as const }] : [],
+    actions,
+    openable.map((link) => ({
+      text: link.text,
+      action: async () => {
+        const url = await link.url;
+        if (url) await openUrl(url);
+      },
+    })),
+  ].filter((group) => group.length > 0);
   const menu = await Menu.new({
-    items: [
-      ...(hasSelection ? [{ item: "Copy" as const }, { item: "Separator" as const }] : []),
-      ...links.map((link) => ({
-        text: link.text,
-        action: async () => {
-          const url = await link.url;
-          if (url) await openUrl(url);
-        },
-      })),
-    ],
+    items: groups.flatMap((group, i) => (i > 0 ? [{ item: "Separator" as const }, ...group] : group)),
   });
   const previous = lastMenu;
   lastMenu = menu;

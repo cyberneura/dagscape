@@ -116,10 +116,22 @@ pub struct CommitDetail {
     pub author: Signature,
     pub committer: Signature,
     pub message: String,
+    /// The commit this one is compared with. None for the usual diff against the first parent
+    pub base: Option<CompareBase>,
     pub files: Vec<FileChange>,
     /// Why the diff could not be read (e.g. a missing blob in a partial clone). Kept separate
     /// because the header and message can still be shown
     pub diff_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CompareBase {
+    pub oid: String,
+    pub short: String,
+    pub summary: String,
+    /// committer date, like the one shown for the commit itself. None when the commit cannot be
+    /// read (a parent past the edge of a shallow clone); diff_error then says why
+    pub time: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -402,69 +414,66 @@ fn find_commit<'r>(repo: &'r Repository, oid: &str) -> Result<Commit<'r>, String
     repo.find_commit(oid).map_err(|e| e.message().to_string())
 }
 
-/// The diff against the first parent. A root commit is diffed against the empty tree.
-fn diff_against_first_parent<'r>(
+/// The tree `commit` is diffed against: that of the commit `base`, or of the first parent when
+/// there is no base. None (the empty tree) for a root commit.
+/// No parent (root) and an unreadable parent (e.g. the edge of a shallow clone) are different. The
+/// latter is an error, not a diff against the empty tree
+fn base_tree<'r>(
     repo: &'r Repository,
     commit: &Commit<'r>,
-    opts: &mut DiffOptions,
-) -> Result<git2::Diff<'r>, String> {
-    let err = |e: git2::Error| e.message().to_string();
-    let tree = commit.tree().map_err(err)?;
-    // No parent (root) and an unreadable parent (e.g. the edge of a shallow clone) are different.
-    // The latter is not diffed against the empty tree
-    let parent_tree = if commit.parent_count() == 0 {
-        None
-    } else {
-        Some(commit.parent(0).map_err(err)?.tree().map_err(err)?)
-    };
-    let mut diff = repo
-        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(opts))
-        .map_err(err)?;
-    diff.find_similar(Some(DiffFindOptions::new().renames(true)))
-        .map_err(err)?;
-    Ok(diff)
-}
-
-fn status_letter(status: Delta) -> &'static str {
-    match status {
-        Delta::Added => "A",
-        Delta::Deleted => "D",
-        Delta::Modified => "M",
-        Delta::Renamed => "R",
-        Delta::Copied => "C",
-        Delta::Typechange => "T",
-        _ => "M",
+    base: Option<&str>,
+) -> Result<Option<git2::Tree<'r>>, String> {
+    match base {
+        Some(oid) => Ok(Some(find_commit(repo, oid)?.tree().map_err(|e| e.message().to_string())?)),
+        None => first_parent_tree(commit),
     }
 }
 
-fn delta_path(file: git2::DiffFile<'_>) -> String {
-    file.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+/// The direct diff of the two trees (`git diff <base> <commit>`), before renames are detected
+fn diff_against_base<'r>(
+    repo: &'r Repository,
+    commit: &Commit<'r>,
+    base: Option<&str>,
+    opts: &mut DiffOptions,
+) -> Result<git2::Diff<'r>, String> {
+    let err = |e: git2::Error| e.message().to_string();
+    let old = base_tree(repo, commit, base)?;
+    let new = commit.tree().map_err(err)?;
+    repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(opts))
+        .map_err(err)
 }
 
-pub fn commit_detail(repo: &Repository, oid: &str) -> Result<CommitDetail, String> {
-    let commit = find_commit(repo, oid)?;
-    let hex = commit.id().to_string();
-    let author = signature(&commit.author());
-    let committer = signature(&commit.committer());
-    let header = |files, diff_error| CommitDetail {
-        short: hex[..7].to_string(),
-        oid: hex.clone(),
-        parents: commit.parent_ids().map(|p| p.to_string()).collect(),
-        author: author.clone(),
-        committer: committer.clone(),
-        message: commit.message().unwrap_or("").to_string(),
-        files,
-        diff_error,
+/// The same diff without the files at `paths`. They are put back to their old state in an in-memory
+/// index, so nothing is written to the repository
+fn diff_without<'r>(
+    repo: &'r Repository,
+    commit: &Commit<'r>,
+    base: Option<&str>,
+    paths: &[PathBuf],
+) -> Result<git2::Diff<'r>, String> {
+    let err = |e: git2::Error| e.message().to_string();
+    let Some(old) = base_tree(repo, commit, base)? else {
+        return Err("There is no old side".to_string());
     };
-    let diff = match diff_against_first_parent(repo, &commit, &mut DiffOptions::new()) {
-        Ok(diff) => diff,
-        Err(e) => return Ok(header(Vec::new(), Some(e))),
-    };
+    let mut index = git2::Index::new().map_err(err)?;
+    index.read_tree(&commit.tree().map_err(err)?).map_err(err)?;
+    for path in paths {
+        let before = old.get_path(path).map_err(err)?;
+        let mut entry = index
+            .get_path(path, 0)
+            .ok_or_else(|| format!("{} is not in the commit", path.display()))?;
+        entry.id = before.id();
+        entry.mode = before.filemode() as u32;
+        index.add(&entry).map_err(err)?;
+    }
+    repo.diff_tree_to_index(Some(&old), Some(&index), None).map_err(err)
+}
 
-    let count = diff.deltas().len();
-    // RefCell because both file_cb and line_cb touch the same Vec. `current` is the delta whose
-    // lines are being read
-    let counts = RefCell::new(vec![(0usize, 0usize, false); count]);
+/// Added lines, removed lines and "is binary" of each delta, in their order
+fn count_lines(diff: &git2::Diff<'_>) -> Result<Vec<(usize, usize, bool)>, String> {
+    // RefCell because the callbacks touch the same Vec. `current` is the delta whose lines are
+    // being read
+    let counts = RefCell::new(vec![(0usize, 0usize, false); diff.deltas().len()]);
     let current = Cell::new(usize::MAX);
     diff.foreach(
         &mut |_, _| {
@@ -490,35 +499,140 @@ pub fn commit_detail(repo: &Repository, oid: &str) -> Result<CommitDetail, Strin
         }),
     )
     .map_err(|e| e.message().to_string())?;
-    let counts = counts.into_inner();
+    Ok(counts.into_inner())
+}
 
-    let files = diff
-        .deltas()
-        .enumerate()
-        .map(|(i, delta)| {
-            let status = delta.status();
-            let old_path = matches!(status, Delta::Renamed | Delta::Copied)
-                .then(|| delta_path(delta.old_file()));
-            let path = if status == Delta::Deleted {
-                delta_path(delta.old_file())
-            } else {
-                delta_path(delta.new_file())
-            };
-            let (additions, deletions, binary) = counts.get(i).copied().unwrap_or((0, 0, false));
-            FileChange {
-                path,
-                old_path,
-                status: status_letter(status).to_string(),
-                additions,
-                deletions,
-                binary: binary || delta.flags().is_binary(),
-                submodule: delta.new_file().mode() == git2::FileMode::Commit
-                    || delta.old_file().mode() == git2::FileMode::Commit,
+fn status_letter(status: Delta) -> &'static str {
+    match status {
+        Delta::Added => "A",
+        Delta::Deleted => "D",
+        Delta::Modified => "M",
+        Delta::Renamed => "R",
+        Delta::Copied => "C",
+        Delta::Typechange => "T",
+        _ => "M",
+    }
+}
+
+fn delta_path(file: git2::DiffFile<'_>) -> String {
+    file.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The path a change is listed under: the new one, or the old one of a deleted file
+fn changed_path(delta: &git2::DiffDelta<'_>) -> String {
+    delta_path(if delta.status() == Delta::Deleted {
+        delta.old_file()
+    } else {
+        delta.new_file()
+    })
+}
+
+/// The files changed since the base, listed like `git diff -M --name-status`.
+///
+/// A file whose type changed (e.g. into a symlink) is one entry, T. git never takes it for a side of
+/// a rename, but find_similar does, so such files are left out of the search for renames.
+fn changed_files(
+    repo: &Repository,
+    commit: &Commit<'_>,
+    base: Option<&str>,
+) -> Result<Vec<FileChange>, String> {
+    let is_submodule = |delta: &git2::DiffDelta<'_>| {
+        delta.new_file().mode() == git2::FileMode::Commit
+            || delta.old_file().mode() == git2::FileMode::Commit
+    };
+    let mut opts = DiffOptions::new();
+    opts.include_typechange(true);
+    let mut diff = diff_against_base(repo, commit, base, &mut opts)?;
+
+    let mut files = Vec::new();
+    let mut retyped = Vec::new();
+    for delta in diff.deltas().filter(|d| d.status() == Delta::Typechange) {
+        let path = changed_path(&delta);
+        // libgit2 gives a T no text. Without include_typechange it is a D and an A
+        let mut opts = DiffOptions::new();
+        opts.disable_pathspec_match(true).pathspec(&path);
+        let halves = diff_against_base(repo, commit, base, &mut opts)?;
+        let counts = count_lines(&halves)?;
+        let mut file = FileChange {
+            old_path: None,
+            status: status_letter(Delta::Typechange).to_string(),
+            additions: 0,
+            deletions: 0,
+            binary: false,
+            submodule: is_submodule(&delta),
+            path,
+        };
+        for (half, (additions, deletions, binary)) in halves.deltas().zip(counts) {
+            if changed_path(&half) == file.path {
+                file.additions += additions;
+                file.deletions += deletions;
+                file.binary |= binary;
             }
-        })
-        .collect();
+        }
+        files.push(file);
+        retyped.extend(delta.new_file().path().map(Path::to_path_buf));
+    }
+    if !retyped.is_empty() {
+        diff = diff_without(repo, commit, base, &retyped)?;
+    }
+    diff.find_similar(Some(DiffFindOptions::new().renames(true)))
+        .map_err(|e| e.message().to_string())?;
 
-    Ok(header(files, None))
+    let counts = count_lines(&diff)?;
+    for (delta, (additions, deletions, binary)) in diff.deltas().zip(counts) {
+        let status = delta.status();
+        files.push(FileChange {
+            path: changed_path(&delta),
+            old_path: matches!(status, Delta::Renamed | Delta::Copied)
+                .then(|| delta_path(delta.old_file())),
+            status: status_letter(status).to_string(),
+            additions,
+            deletions,
+            binary: binary || delta.flags().is_binary(),
+            submodule: is_submodule(&delta),
+        });
+    }
+    if !retyped.is_empty() {
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    Ok(files)
+}
+
+/// A commit and its changed files, against the commit `base` if given, else the first parent
+pub fn commit_detail(repo: &Repository, oid: &str, base: Option<&str>) -> Result<CommitDetail, String> {
+    let commit = find_commit(repo, oid)?;
+    let compare_base = base.map(|oid| {
+        let commit = find_commit(repo, oid).ok();
+        CompareBase {
+            oid: oid.to_string(),
+            short: oid.chars().take(7).collect(),
+            summary: commit
+                .as_ref()
+                .and_then(|c| c.summary().ok().flatten())
+                .unwrap_or("")
+                .to_string(),
+            time: commit.as_ref().map(|c| c.committer().when().seconds()),
+        }
+    });
+    let hex = commit.id().to_string();
+    let author = signature(&commit.author());
+    let committer = signature(&commit.committer());
+    let header = |files, diff_error| CommitDetail {
+        short: hex[..7].to_string(),
+        oid: hex.clone(),
+        parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+        author: author.clone(),
+        committer: committer.clone(),
+        message: commit.message().unwrap_or("").to_string(),
+        base: compare_base.clone(),
+        files,
+        diff_error,
+    };
+    // Err e.g. for a missing parent (shallow clone) or blob (partial clone)
+    Ok(match changed_files(repo, &commit, base) {
+        Ok(files) => header(files, None),
+        Err(e) => header(Vec::new(), Some(e)),
+    })
 }
 
 fn hunk_line(hunk: &git2::DiffHunk<'_>) -> DiffLine {
@@ -554,20 +668,11 @@ pub fn file_diff(
     oid: &str,
     path: &str,
     old_path: Option<&str>,
+    base: Option<&str>,
 ) -> Result<FileDiff, String> {
     let commit = find_commit(repo, oid)?;
-    let mut opts = DiffOptions::new();
-    // Using the file name as the pattern as is would let a name like "[ab].txt" match other
-    // files too
-    opts.disable_pathspec_match(true);
-    opts.pathspec(path);
-    // A rename comes out as a delete of the old path plus an add of the new path, so put both in
-    // the pathspec, then fold them into one rename with find_similar
-    if let Some(old) = old_path {
-        opts.pathspec(old);
-    }
-    let diff = diff_against_first_parent(repo, &commit, &mut opts)?;
-
+    // The pathspec also matches everything below a directory of that name (a file replaced by one)
+    let wanted = |delta: &git2::DiffDelta<'_>| old_path.is_some() || changed_path(delta) == path;
     let lines = RefCell::new(Vec::new());
     let binary = Cell::new(false);
     let truncated = Cell::new(false);
@@ -580,22 +685,56 @@ pub fn file_diff(
         lines.push(line);
         true
     };
-    let result = diff.foreach(
-        &mut |_, _| true,
-        Some(&mut |_, _| {
+    let mut on_binary = |delta: git2::DiffDelta<'_>, _: git2::DiffBinary<'_>| {
+        if wanted(&delta) {
             binary.set(true);
-            true
-        }),
-        Some(&mut |_, hunk| {
-            push(hunk_line(&hunk))
-        }),
-        Some(&mut |_, _, line| {
-            match content_line(&line) {
-                Some(line) => push(line),
-                None => true,
-            }
-        }),
-    );
+        }
+        true
+    };
+    let mut on_hunk = |delta: git2::DiffDelta<'_>, hunk: git2::DiffHunk<'_>| {
+        !wanted(&delta) || push(hunk_line(&hunk))
+    };
+    let mut on_line = |delta: git2::DiffDelta<'_>,
+                       _: Option<git2::DiffHunk<'_>>,
+                       line: git2::DiffLine<'_>| match content_line(&line) {
+        Some(line) if wanted(&delta) => push(line),
+        _ => true,
+    };
+    let err = |e: git2::Error| e.message().to_string();
+    let result = if let Some(old_path) = old_path {
+        // The two sides of a rename are known. Searching for it again among fewer files could pair
+        // others
+        let blob = |tree: Option<git2::Tree<'_>>, path: &str| {
+            tree.and_then(|t| blob_id_at(&t, path)).map(|id| repo.find_blob(id)).transpose()
+        };
+        let old = blob(base_tree(repo, &commit, base)?, old_path).map_err(err)?;
+        let new = blob(Some(commit.tree().map_err(err)?), path).map_err(err)?;
+        // Two equal sides are not reported to on_binary
+        binary.set(new.as_ref().is_some_and(|b| b.is_binary()));
+        // Neither is a blob for a moved submodule, which has no text to compare
+        repo.diff_blobs(
+            old.as_ref(),
+            Some(old_path),
+            new.as_ref(),
+            Some(path),
+            None,
+            None,
+            Some(&mut on_binary),
+            Some(&mut on_hunk),
+            Some(&mut on_line),
+        )
+    } else {
+        let mut opts = DiffOptions::new();
+        // Using the file name as the pattern as is would let a name like "[ab].txt" match other
+        // files too
+        opts.disable_pathspec_match(true).pathspec(path);
+        diff_against_base(repo, &commit, base, &mut opts)?.foreach(
+            &mut |_, _| true,
+            Some(&mut on_binary),
+            Some(&mut on_hunk),
+            Some(&mut on_line),
+        )
+    };
     // Accept Err only when the callback stopped the walk by returning false (the line limit).
     // Other errors, such as a missing blob, are returned
     if let Err(e) = result {
@@ -755,19 +894,20 @@ pub fn file_info(
     })
 }
 
-/// Returns a blob's contents for a preview. side is "new" (this commit) or "old" (the first
-/// parent; the old path for a rename)
+/// Returns a blob's contents for a preview. side is "new" (this commit) or "old" (the commit
+/// `base`, else the first parent; the old path for a rename)
 pub fn blob_bytes(
     repo: &Repository,
     oid: &str,
     path: &str,
     old_path: Option<&str>,
+    base: Option<&str>,
     side: &str,
 ) -> Result<Vec<u8>, String> {
     let commit = find_commit(repo, oid)?;
     let (tree, path) = match side {
         "new" => (Some(commit.tree().map_err(|e| e.message().to_string())?), path),
-        "old" => (first_parent_tree(&commit)?, old_path.unwrap_or(path)),
+        "old" => (base_tree(repo, &commit, base)?, old_path.unwrap_or(path)),
         _ => return Err(format!("Unknown side: {side}")),
     };
     let id = tree
@@ -1415,7 +1555,7 @@ mod tests {
         let graph = load_graph(&repo, false).unwrap();
         let third = graph.rows.iter().find(|r| r.summary == "third").unwrap();
 
-        let detail = commit_detail(&repo, &third.oid).unwrap();
+        let detail = commit_detail(&repo, &third.oid, None).unwrap();
         assert_eq!(detail.files.len(), 1);
         assert_eq!(detail.files[0].path, "a.txt");
         assert_eq!(detail.files[0].status, "M");
@@ -1423,7 +1563,7 @@ mod tests {
         assert_eq!(detail.author.name, "Tester");
         assert_eq!(detail.message.trim(), "third");
 
-        let diff = file_diff(&repo, &third.oid, "a.txt", None).unwrap();
+        let diff = file_diff(&repo, &third.oid, "a.txt", None, None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!diff.binary);
         assert_eq!(diff.lines[0].kind, "hunk");
@@ -1447,7 +1587,7 @@ mod tests {
         let graph = load_graph(&repo, false).unwrap();
         let second = &graph.rows[0];
 
-        let diff = file_diff(&repo, &second.oid, "[ab].txt", None).unwrap();
+        let diff = file_diff(&repo, &second.oid, "[ab].txt", None, None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let added: Vec<&str> = diff.lines.iter().filter(|l| l.kind == "add").map(|l| l.text.as_str()).collect();
         assert_eq!(added, vec!["changed bracket"]);
@@ -1511,15 +1651,238 @@ mod tests {
         let dir = build_fixture("blob_bytes");
         let repo = open(&dir).unwrap();
         let third = git(&dir, &["rev-parse", "main~1"]);
-        let new = blob_bytes(&repo, &third, "a.txt", None, "new").unwrap();
-        let old = blob_bytes(&repo, &third, "a.txt", None, "old").unwrap();
-        let missing = blob_bytes(&repo, &third, "b.txt", None, "new");
-        let bad_side = blob_bytes(&repo, &third, "a.txt", None, "both");
+        let new = blob_bytes(&repo, &third, "a.txt", None, None, "new").unwrap();
+        let old = blob_bytes(&repo, &third, "a.txt", None, None, "old").unwrap();
+        let missing = blob_bytes(&repo, &third, "b.txt", None, None, "new");
+        let bad_side = blob_bytes(&repo, &third, "a.txt", None, None, "both");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(new, b"one\ntwo\nthree\n");
         assert_eq!(old, b"one\ntwo\n");
         assert!(missing.is_err());
         assert!(bad_side.is_err());
+    }
+
+    /// Two tags on branches that split: a modification, an edited rename, an addition, a deletion
+    /// and a binary file
+    #[test]
+    fn comparing_two_tags_matches_git_diff() {
+        let dir = temp_repo("compare");
+        let body: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "a.txt", "one\ntwo\n");
+        write(&dir, "moved.txt", &body);
+        write(&dir, "gone.txt", "gone\n");
+        write(&dir, "image.png", "\0old");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "first"]);
+        git(&dir, &["checkout", "-q", "-b", "side"]);
+        write(&dir, "a.txt", "one\nside\n");
+        write(&dir, "side.txt", "only on side\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "side work"]);
+        git(&dir, &["tag", "-a", "v1", "-m", "v1"]);
+        git(&dir, &["checkout", "-q", "main"]);
+        git(&dir, &["mv", "moved.txt", "renamed.txt"]);
+        write(&dir, "renamed.txt", &body.replace("line 20\n", "line twenty\n"));
+        git(&dir, &["rm", "-q", "gone.txt"]);
+        write(&dir, "image.png", "\0new");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "main work"]);
+        git(&dir, &["tag", "v2"]);
+        let repo = open(&dir).unwrap();
+        let v1 = git(&dir, &["rev-parse", "v1^{commit}"]);
+        let v2 = git(&dir, &["rev-parse", "v2"]);
+
+        for (from, to) in [(&v1, &v2), (&v2, &v1)] {
+            let detail = commit_detail(&repo, to, Some(from)).unwrap();
+            assert_eq!(&detail.oid, to);
+            assert_eq!(&detail.base.as_ref().unwrap().oid, from);
+
+            // --name-status: "M\tpath" or "R097\told\tnew"
+            let mut ours: Vec<String> = detail
+                .files
+                .iter()
+                .map(|f| match &f.old_path {
+                    Some(old) => format!("{}\t{old}\t{}", f.status, f.path),
+                    None => format!("{}\t{}", f.status, f.path),
+                })
+                .collect();
+            let mut theirs: Vec<String> = git(&dir, &["diff", "--name-status", "-M", from, to])
+                .lines()
+                .map(|l| {
+                    let (status, paths) = l.split_once('\t').unwrap();
+                    format!("{}\t{paths}", &status[..1])
+                })
+                .collect();
+            ours.sort();
+            theirs.sort();
+            assert_eq!(ours, theirs);
+            assert!(ours.iter().any(|l| l.starts_with('R')), "{ours:?}");
+
+            for f in &detail.files {
+                let ours = file_diff(&repo, to, &f.path, f.old_path.as_deref(), Some(from)).unwrap();
+                assert_eq!(ours.binary, f.path == "image.png");
+                assert_eq!(ours.lines.iter().filter(|l| l.kind == "add").count(), f.additions);
+                assert_eq!(ours.lines.iter().filter(|l| l.kind == "del").count(), f.deletions);
+                let ours: Vec<String> = ours
+                    .lines
+                    .iter()
+                    .map(|l| match l.kind {
+                        "add" => format!("+{}", l.text),
+                        "del" => format!("-{}", l.text),
+                        "ctx" => format!(" {}", l.text),
+                        _ => l.text.clone(),
+                    })
+                    .collect();
+                let mut args = vec!["diff", "-M", from, to, "--", &f.path];
+                args.extend(f.old_path.as_deref());
+                let patch = git(&dir, &args);
+                let theirs: Vec<&str> = patch.lines().skip_while(|l| !l.starts_with("@@")).collect();
+                assert_eq!(ours, theirs, "{}", f.path);
+            }
+        }
+
+        let blob = |side| blob_bytes(&repo, &v2, "image.png", None, Some(&v1), side).unwrap();
+        assert_eq!(blob("old"), b"\0old");
+        assert_eq!(blob("new"), b"\0new");
+        let old = blob_bytes(&repo, &v2, "renamed.txt", Some("moved.txt"), Some(&v1), "old").unwrap();
+        assert_eq!(old, body.as_bytes());
+        // A base that cannot be read keeps the header
+        let unreadable = commit_detail(&repo, &v2, Some(&"0".repeat(40))).unwrap();
+        assert!(unreadable.diff_error.is_some());
+        assert_eq!(unreadable.base.unwrap().time, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_changed_its_type_is_one_entry_with_its_own_diff() {
+        let dir = temp_repo("typechange");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, "link", "a file\n");
+        write(&dir, "pkg", "a file too\n");
+        let body: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        write(&dir, "moved", &body);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "files"]);
+        std::fs::remove_file(dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+        std::fs::remove_file(dir.join("pkg")).unwrap();
+        std::fs::create_dir(dir.join("pkg")).unwrap();
+        write(&dir, "pkg/a.txt", "inside\n");
+        git(&dir, &["mv", "moved", "renamed"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "types"]);
+        let repo = open(&dir).unwrap();
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+
+        let files = commit_detail(&repo, &head, None).unwrap().files;
+        let entries: Vec<_> = files.iter().map(|f| (f.status.as_str(), f.path.as_str())).collect();
+        let texts = |path: &str| -> Vec<(&str, String)> {
+            let lines = file_diff(&repo, &head, path, None, None).unwrap().lines;
+            lines.into_iter().filter(|l| l.kind != "hunk").map(|l| (l.kind, l.text)).collect()
+        };
+        assert_eq!(entries, [("T", "link"), ("D", "pkg"), ("A", "pkg/a.txt"), ("R", "renamed")]);
+        assert_eq!((files[0].additions, files[0].deletions), (1, 1));
+        assert_eq!(texts("link"), [("del", "a file".to_string()), ("add", "target".to_string())]);
+        assert_eq!(texts("pkg"), [("del", "a file too".to_string())]);
+        assert_eq!(texts("pkg/a.txt"), [("add", "inside".to_string())]);
+
+        // Files that left a directory, one of them for the path the directory had
+        git(&dir, &["rm", "-q", "-r", "pkg"]);
+        write(&dir, "pkg", "inside\n");
+        write(&dir, "a.txt", "inside\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "out of the directory"]);
+        let out = git(&dir, &["rev-parse", "HEAD"]);
+        for f in commit_detail(&repo, &out, None).unwrap().files {
+            let diff = file_diff(&repo, &out, &f.path, f.old_path.as_deref(), None).unwrap();
+            assert_eq!(diff.lines.iter().filter(|l| l.kind == "add").count(), f.additions, "{f:?}");
+        }
+
+        // Another file moved onto the symlink's path, and a new one at the place it left
+        std::fs::remove_file(dir.join("link")).unwrap();
+        std::fs::rename(dir.join("renamed"), dir.join("link")).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "over the link"]);
+        let onto = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["mv", "link", "back"]);
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "and back"]);
+        let back = git(&dir, &["rev-parse", "HEAD"]);
+        // Both ends of a move are of another type than before
+        write(&dir, "x", &body);
+        std::os::unix::fs::symlink("target", dir.join("y")).unwrap();
+        write(&dir, "sub", &body.replace("line 3\n", "line three\n"));
+        // Equal files, one of them below the old path of the other's rename
+        write(&dir, "other", "same\n");
+        write(&dir, "src", "same\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "before the swap"]);
+        std::fs::remove_file(dir.join("y")).unwrap();
+        std::fs::rename(dir.join("x"), dir.join("y")).unwrap();
+        std::os::unix::fs::symlink("target", dir.join("x")).unwrap();
+        std::fs::remove_file(dir.join("sub")).unwrap();
+        std::fs::remove_file(dir.join("other")).unwrap();
+        std::fs::remove_file(dir.join("src")).unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        write(&dir, "src/sub", "same\n");
+        write(&dir, "z.txt", "same\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["update-index", "--add", "--cacheinfo", &format!("160000,{back},sub")]);
+        git(&dir, &["commit", "-q", "-m", "swapped"]);
+        let swapped = git(&dir, &["rev-parse", "HEAD"]);
+        let files = commit_detail(&repo, &swapped, None).unwrap().files;
+        assert!(files.iter().any(|f| f.path == "sub" && f.status == "T" && f.submodule));
+        for f in files.iter().filter(|f| f.status == "R") {
+            let diff = file_diff(&repo, &swapped, &f.path, f.old_path.as_deref(), None).unwrap();
+            assert!(diff.lines.is_empty(), "{f:?}");
+        }
+
+        write(&dir, "image.png", "\0binary");
+        git(&dir, &["add", "image.png"]);
+        git(&dir, &["commit", "-q", "-m", "an image"]);
+        git(&dir, &["mv", "image.png", "photo.png"]);
+        git(&dir, &["commit", "-q", "-m", "moved unchanged"]);
+        let moved = git(&dir, &["rev-parse", "HEAD"]);
+        let diff = file_diff(&repo, &moved, "photo.png", Some("image.png"), None).unwrap();
+        assert!(diff.binary && diff.lines.is_empty());
+
+        for oid in [&onto, &back, &swapped] {
+            let mut ours: Vec<String> = commit_detail(&repo, oid, None)
+                .unwrap()
+                .files
+                .iter()
+                .map(|f| {
+                    let from = f.old_path.as_ref().map_or(String::new(), |p| format!("{p} => "));
+                    format!("{}\t{}\t{from}{}", f.additions, f.deletions, f.path)
+                })
+                .collect();
+            let parent = format!("{oid}^");
+            let mut theirs: Vec<String> = git(&dir, &["diff", "-M", "--numstat", &parent, oid])
+                .lines()
+                .map(str::to_string)
+                .collect();
+            ours.sort();
+            theirs.sort();
+            assert_eq!(ours, theirs);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_merge_can_be_compared_with_its_second_parent() {
+        let dir = build_fixture("compare_merge");
+        let repo = open(&dir).unwrap();
+        let merge = git(&dir, &["rev-parse", "v1"]);
+        let second = git(&dir, &["rev-parse", "v1^2"]);
+        let paths = |base: Option<&str>| -> Vec<String> {
+            commit_detail(&repo, &merge, base).unwrap().files.into_iter().map(|f| f.path).collect()
+        };
+        assert_eq!(paths(None), ["b.txt"]);
+        assert_eq!(paths(Some(&second)), ["a.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1569,7 +1932,7 @@ mod tests {
         let repo = open(&dir).unwrap();
         let head = git(&dir, &["rev-parse", "HEAD"]);
 
-        let detail = commit_detail(&repo, &head).unwrap();
+        let detail = commit_detail(&repo, &head, None).unwrap();
         assert_eq!(detail.files.len(), 1);
         assert!(detail.files[0].submodule);
         assert_eq!(detail.files[0].path, "vendor/lib");
@@ -1639,7 +2002,7 @@ mod tests {
         let repo = open(&dir).unwrap();
         let head = git(&dir, &["rev-parse", "HEAD"]);
         assert!(submodule_change(&repo, &head, "a.txt", None, &|| false).is_err());
-        assert!(!commit_detail(&repo, &head).unwrap().files.iter().any(|f| f.submodule));
+        assert!(!commit_detail(&repo, &head, None).unwrap().files.iter().any(|f| f.submodule));
     }
 
     #[test]

@@ -161,11 +161,25 @@ async fn get_rows(state: State<'_, AppState>, start: usize, end: usize) -> Resul
     Ok(rows[start..end].to_vec())
 }
 
+/// With a base, the changes between the two commits. These can be far apart, so like get_file_info
+/// it reads with another handle on another thread
 #[tauri::command]
-async fn get_commit(state: State<'_, AppState>, oid: String) -> Result<CommitDetail, String> {
+async fn get_commit(
+    state: State<'_, AppState>,
+    oid: String,
+    base: Option<String>,
+) -> Result<CommitDetail, String> {
+    if let Some(base) = base {
+        let git_dir = session_git_dir(&state)?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            repo::commit_detail(&repo::reopen(&git_dir)?, &oid, Some(&base))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     let guard = lock_session(&state);
     let session = guard.as_ref().ok_or("No repository is open")?;
-    repo::commit_detail(&session.repo, &oid)
+    repo::commit_detail(&session.repo, &oid, None)
 }
 
 #[tauri::command]
@@ -174,10 +188,20 @@ async fn get_file_diff(
     oid: String,
     path: String,
     old_path: Option<String>,
+    base: Option<String>,
 ) -> Result<FileDiff, String> {
+    // Like get_commit
+    if let Some(base) = base {
+        let git_dir = session_git_dir(&state)?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            repo::file_diff(&repo::reopen(&git_dir)?, &oid, &path, old_path.as_deref(), Some(&base))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     let guard = lock_session(&state);
     let session = guard.as_ref().ok_or("No repository is open")?;
-    repo::file_diff(&session.repo, &oid, &path, old_path.as_deref())
+    repo::file_diff(&session.repo, &oid, &path, old_path.as_deref(), None)
 }
 
 /// File information shown above the diff pane. Finding the commit that added the file walks the
@@ -218,12 +242,13 @@ async fn get_blob(
     oid: String,
     path: String,
     old_path: Option<String>,
+    base: Option<String>,
     side: String,
 ) -> Result<tauri::ipc::Response, String> {
     let git_dir = session_git_dir(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
         let repo = repo::reopen(&git_dir)?;
-        repo::blob_bytes(&repo, &oid, &path, old_path.as_deref(), &side)
+        repo::blob_bytes(&repo, &oid, &path, old_path.as_deref(), base.as_deref(), &side)
     })
     .await
     .map_err(|e| e.to_string())?

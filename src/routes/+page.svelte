@@ -8,6 +8,7 @@
   import { clampSize, dragResize, keyResize, type ResizeBounds } from "$lib/resize";
   import { api, type RefLabel, type RepoSummary } from "$lib/api";
   import { RowCache } from "$lib/rowCache";
+  import type { BaseMark, Compare } from "$lib/compare";
   import { GitHub } from "$lib/github";
   import CommitList from "$lib/CommitList.svelte";
   import CommitDetail from "$lib/CommitDetail.svelte";
@@ -23,6 +24,13 @@
   let selected = $state<number | null>(null);
   let selectedOid = $state<string | null>(null);
   let selectedRefs = $state<RefLabel[]>([]);
+  // The commit marked to compare others with, and whether the detail shows the comparison from it to
+  // the selected commit. Selecting another commit ends the comparison but keeps the mark
+  let compareBase = $state<BaseMark | null>(null);
+  let comparing = $state(false);
+  // Counts the times a comparison was called off, so that one still waiting for its rows does not
+  // come back (e.g. Swap during a reload, then Esc)
+  let compareSeq = 0;
   let includeRemotes = $state(true);
   let recent = $state<string[]>([]);
   let error = $state<string | null>(null);
@@ -61,6 +69,21 @@
   let reloadQueued = false;
   let closing: Promise<void> | null = null;
 
+  const compare: Compare = {
+    get base() {
+      return compareBase;
+    },
+    setBase(base) {
+      compareBase = base;
+      endCompare();
+    },
+    compareWith(oid) {
+      if (compareBase) void selectOid(oid, false, compareBase);
+    },
+  };
+  // Derived, so that a new mark object for the same commit does not fetch the detail again
+  const detailBase = $derived(comparing ? (compareBase?.oid ?? null) : null);
+  const detailBaseRefs = $derived(summary?.refs.filter((r) => r.oid === detailBase) ?? []);
   const hitSet = $derived(new Set(hits));
   const github = $derived(new GitHub(summary?.remotes ?? []));
   const status = $derived(
@@ -78,6 +101,8 @@
     selected = null;
     selectedOid = null;
     selectedRefs = [];
+    compareBase = null;
+    endCompare();
     clearSearch();
     return ++showSeq;
   }
@@ -233,18 +258,20 @@
         if (gen !== generation) return;
         const oid = selectedOid;
         const hit = hitOid;
+        const base = compareBase;
         const q = query.trim();
         if (q !== foundFor) {
           found = q ? await api.searchCommits(q) : [];
           foundFor = q;
         }
         const index = oid ? await api.rowIndexOf(oid) : null;
+        const baseIndex = base ? await api.rowIndexOf(base.oid) : null;
         const hitIndex = hit ? await api.rowIndexOf(hit) : null;
         const pos = Math.max(0, hitIndex === null ? -1 : found.indexOf(hitIndex));
         if (index !== null) await nextCache.ensure(index, index + 1);
         if (found.length > 0) await nextCache.ensure(found[pos], found[pos] + 1);
         if (gen !== generation) return;
-        if (oid !== selectedOid || hit !== hitOid || q !== query.trim()) continue;
+        if (oid !== selectedOid || base !== compareBase || hit !== hitOid || q !== query.trim()) continue;
 
         const row = index === null ? null : nextCache.get(index);
         const keepScroll = list?.getScrollTop() ?? 0;
@@ -256,6 +283,10 @@
         // null when the commit is gone (a rebase, or Remotes switched off): the detail closes
         selectedOid = row?.oid ?? null;
         selectedRefs = row?.refs ?? [];
+        if (baseIndex === null) compareBase = null;
+        if (baseIndex === null) endCompare();
+        // Not endCompare(): a comparison with another commit may be waiting for this reload
+        else if (!row) comparing = false;
         hits = found;
         hitPos = pos;
         hitOid = found.length > 0 ? (nextCache.get(found[pos])?.oid ?? null) : null;
@@ -288,12 +319,15 @@
     await reload();
   }
 
-  async function selectIndex(index: number | null) {
+  /** With `from`, shows what changed from that commit rather than the commit itself. */
+  async function selectIndex(index: number | null, from: BaseMark | null = null) {
     const seq = ++selectSeq;
+    const compareNow = compareSeq;
     selected = index;
     if (index === null) {
       selectedOid = null;
       selectedRefs = [];
+      comparing = false;
       return;
     }
     list?.ensureVisible(index);
@@ -305,20 +339,54 @@
     const row = c.get(index);
     selectedOid = row?.oid ?? null;
     selectedRefs = row?.refs ?? [];
+    // Called off (Esc) while waiting for the row: the commit is shown on its own
+    if (compareNow !== compareSeq) from = null;
+    comparing = row !== undefined && from !== null;
+    if (from) compareBase = from;
   }
 
-  async function selectOid(oid: string | null, center: boolean) {
+  function endCompare() {
+    comparing = false;
+    compareSeq++;
+  }
+
+  function swapCompare() {
+    if (!compareBase || !selectedOid) return;
+    const label = selectedRefs[0]?.name ?? selectedOid.slice(0, 7);
+    void selectOid(compareBase.oid, false, { oid: selectedOid, label });
+  }
+
+  function compareParent(parent: string) {
+    compareSeq++;
+    compareBase = { oid: parent, label: parent.slice(0, 7) };
+    comparing = true;
+  }
+
+  async function selectOid(oid: string | null, center: boolean, from: BaseMark | null = null) {
     if (!oid) return;
+    const compareNow = compareSeq;
     const seq = ++selectSeq;
     await reloadSettled();
     const gen = generation;
-    const index = await api.rowIndexOf(oid);
-    if (seq !== selectSeq) return;
+    const [index, fromIndex] = await Promise.all([
+      api.rowIndexOf(oid),
+      from && api.rowIndexOf(from.oid),
+    ]);
+    if (seq !== selectSeq || (from && compareNow !== compareSeq)) return;
     // A reload started while asking, so the answer may be from either graph: ask again
-    if (gen !== generation) return selectOid(oid, center);
+    if (gen !== generation) return selectOid(oid, center, from);
     if (index === null) return;
+    if (from) {
+      // Gone with the reload just waited for
+      if (fromIndex === null) return;
+      // Fetch the row first: called off while waiting, the comparison must not move the selection
+      const c = cache;
+      await c.ensure(index, index + 1);
+      if (seq !== selectSeq || compareNow !== compareSeq) return;
+      if (c !== cache) return selectOid(oid, center, from);
+    }
     if (center) list?.scrollToCenter(index);
-    await selectIndex(index);
+    await selectIndex(index, from);
   }
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -393,11 +461,14 @@
 
   function onKeydown(e: KeyboardEvent) {
     const target = e.target;
-    const inInput = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+    // Not the Remotes checkbox
+    const inInput = target === searchInput;
     if (inInput) {
       if (e.key === "Escape") {
         (target as HTMLElement).blur();
         clearSearch();
+        // A comparison still waiting for its rows; one that is shown takes an Esc of its own
+        compareSeq++;
       } else if (e.key === "Enter") {
         e.preventDefault();
         stepHit(e.shiftKey ? -1 : 1);
@@ -407,6 +478,12 @@
     if ((e.metaKey || e.ctrlKey) && e.key === "f") {
       e.preventDefault();
       focusSearch();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (comparing) e.preventDefault();
+      // Also one still waiting for its rows
+      endCompare();
       return;
     }
     // A focused audio / video preview (or the PDF frame's owner) uses the arrows and Home / End
@@ -598,6 +675,7 @@
           refs={summary?.refs ?? []}
           activeOid={selectedOid}
           {github}
+          {compare}
           onjump={(oid) => selectOid(oid, true)}
         />
       </div>
@@ -645,7 +723,8 @@
             hits={hitSet}
             headOid={summary.head?.oid ?? null}
             {github}
-            onselect={selectIndex}
+            {compare}
+            onselect={(index) => selectIndex(index)}
           />
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -668,6 +747,12 @@
             oid={selectedOid}
             refs={selectedRefs}
             {github}
+            {compare}
+            base={detailBase}
+            baseRefs={detailBaseRefs}
+            onswap={swapCompare}
+            onendcompare={endCompare}
+            oncompareparent={compareParent}
             bind:fileListWidth
             onfilelistresized={saveFileListWidth}
             bind:headerHeight

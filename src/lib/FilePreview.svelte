@@ -6,9 +6,11 @@
   interface Props {
     oid: string;
     file: FileChange;
+    /** Compared with this commit rather than the first parent. */
+    base: string | null;
     onjump: (oid: string) => void;
   }
-  let { oid, file, onjump }: Props = $props();
+  let { oid, file, base, onjump }: Props = $props();
 
   interface Preview {
     side: BlobSideName;
@@ -40,6 +42,8 @@
     infoAttempt;
     info = null;
     infoError = null;
+    // Sizes and dates are about one commit and its first parent
+    if (base) return;
     let cancelled = false;
     api
       .getFileInfo(id, f.path, f.old_path)
@@ -58,6 +62,7 @@
     const id = oid;
     const f = file;
     const t = type;
+    const b = base;
     blobAttempt;
     const urls: string[] = [];
     let cancelled = false;
@@ -68,7 +73,7 @@
     if (t) {
       sides.forEach((side, i) => {
         api
-          .getBlob(id, f.path, f.old_path, side)
+          .getBlob(id, f.path, f.old_path, b, side)
           .then((buf) => {
             if (cancelled) return;
             const url = URL.createObjectURL(new Blob([buf], { type: t.mime }));
@@ -97,8 +102,13 @@
   }
 </script>
 
-<div class="border-b border-neutral-200 px-3 py-2 font-sans text-xs dark:border-neutral-700">
-  {#if infoError}
+<div
+  class="border-b border-neutral-200 px-3 py-2 font-sans text-xs dark:border-neutral-700"
+  class:hidden={base !== null && previews.length === 0}
+>
+  {#if base}
+    <!-- Only the previews -->
+  {:else if infoError}
     <div class="text-red-500">{infoError}</div>
   {:else if !info}
     <div class="text-neutral-500">Loading file info…</div>
