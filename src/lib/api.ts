@@ -197,6 +197,9 @@ export const api = {
   reloadRepo: (includeRemotes?: boolean) =>
     invoke<RepoSummary>("reload_repo", { includeRemotes: includeRemotes ?? null }),
   closeRepo: () => invoke<void>("close_repo"),
+  /** File > Open Recent and whether Close Repository is enabled. */
+  updateFileMenu: (recent: string[], repoOpen: boolean) =>
+    invoke<void>("update_file_menu", { recent, repoOpen }),
   getRows: (start: number, end: number) => invoke<Row[]>("get_rows", { start, end }),
   getCommit: (oid: string) => invoke<CommitDetail>("get_commit", { oid }),
   getFileDiff: (oid: string, path: string, oldPath: string | null) =>

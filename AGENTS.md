@@ -36,6 +36,7 @@ dagscape/
     ├── repo.rs                    # git2: refs, revwalk, rows, commit detail, file diff, search
     ├── github.rs                  # Remote URL (https / ssh / scp-like) → GitHub web URL
     ├── graph.rs                   # Lane layout (pure, unit-tested, no git dependency)
+    ├── recent.rs                  # File > Open Recent / Close Repository
     ├── quit.rs                    # macOS: ⌘Q asks before quitting (NSEvent monitor), Quit item
     ├── update.rs                  # Check for Updates… (tauri-plugin-updater, all in Rust)
     └── watcher.rs                 # notify watcher on .git → "repo-changed" event
@@ -68,11 +69,17 @@ Rust swaps its rows first, so in between an index means something else on each s
 holds back fetches, `selectOid` / `runSearch` wait for `reloadSettled()`, and reloads run one at a
 time. Opening a repository (`applySummary`) resets everything, the search included.
 
+Two opens can overlap (Open Recent is one click away), and Rust keeps the last one that succeeded:
+`syncSession()` brings the screen and the session back together when a result was dropped.
+
 ## Tauri commands (`src-tauri/src/lib.rs`)
 
 - `open_repo(path, include_remotes)` → `RepoSummary` (also starts the `.git` watcher; `remotes`
   carries each remote's GitHub web URL, and every ref its `tracking` remote branch)
 - `reload_repo(include_remotes?)` → `RepoSummary`
+- `close_repo()` → drops the session and with it the watcher, and calls off an open still loading
+- `update_file_menu(recent, repo_open)` → rebuilds File > Open Recent and enables Close Repository.
+  The frontend owns the list (`recent` in `settings.json`) and calls this from one `$effect`
 - `get_rows(start, end)` → `Row[]`
 - `get_commit(oid)` → `CommitDetail` (diff against the first parent, renames detected)
 - `get_file_diff(oid, path, old_path?)` → `FileDiff` (capped at 50k lines)
@@ -105,7 +112,7 @@ time. Opening a repository (`applySummary`) resets everything, the search includ
 - `third_party_notices()` → Dagscape's LICENSE followed by THIRD-PARTY-NOTICES.txt (embedded)
 
 Events emitted to the webview: `repo-changed` (watcher), `menu` (payload: `open-repo`,
-`reload-repo`, `find`).
+`reload-repo`, `find`, `close-repo`, `clear-recent`, `open-recent:<path>`).
 
 ## Conventions
 

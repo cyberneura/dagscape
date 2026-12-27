@@ -14,6 +14,7 @@ graph that you can scroll through. This page shows what you can do with it. The 
 - [Search by subject, author, hash or branch name](#search-by-subject-author-hash-or-branch-name)
 - [Open a commit or a file on GitHub](#open-a-commit-or-a-file-on-github)
 - [The graph follows your commits and checkouts](#the-graph-follows-your-commits-and-checkouts)
+- [Move between recent repositories](#move-between-recent-repositories)
 - [Open a repository from the terminal](#open-a-repository-from-the-terminal)
 
 ## See every branch and tag in one graph
@@ -79,10 +80,17 @@ terminal or another app), Dagscape reloads by itself. The commit, file and line 
 and so does your place in the search hits. Dagscape only reads the repository; it never fetches,
 pulls or pushes.
 
+## Move between recent repositories
+
+**File → Open Recent** lists the last ten repositories and opens the one you choose in the same window. Folders with
+the same name are shown with the path they are in. **Clear Menu** empties the list. **File → Close Repository** goes
+back to the start screen with the same list. A repository that is no longer there is taken off the list when you
+choose it.
+
 ## Open a repository from the terminal
 
 On macOS, **Dagscape → Install Command Line Tools…** adds a `dagscape` command. You can also open a repository from
-the menu (⌘O), by dropping a folder on the window, or from the list of recent repositories.
+the menu (⌘O), by dropping a folder on the window, or from **File → Open Recent**.
 
 ```shell
 dagscape              # the repository that contains the current folder
