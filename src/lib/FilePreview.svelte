@@ -22,11 +22,22 @@
   let infoError = $state<string | null>(null);
   let previews = $state<Preview[]>([]);
 
+  // Bumped to fetch again what could not be read
+  let infoAttempt = $state(0);
+  let blobAttempt = $state(0);
+
+  /** A preview that has its bytes is left alone (it may be playing), even if it cannot be shown. */
+  export function retryFailed(): void {
+    if (infoError) infoAttempt++;
+    if (previews.some((p) => p.error && !p.url)) blobAttempt++;
+  }
+
   const type = $derived(previewType(file.path));
 
   $effect(() => {
     const id = oid;
     const f = file;
+    infoAttempt;
     info = null;
     infoError = null;
     let cancelled = false;
@@ -47,6 +58,7 @@
     const id = oid;
     const f = file;
     const t = type;
+    blobAttempt;
     const urls: string[] = [];
     let cancelled = false;
     // Before / after side by side only for images; one player or document is enough for the rest.

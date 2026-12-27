@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api, type FileChange, type Signature, type SubmoduleChange, type SubmoduleCommit } from "./api";
   import { chipClass, lineClass, statusClass } from "./diffStyle";
   import { formatDate, formatDateTime } from "./format";
@@ -17,6 +18,33 @@
   let error = $state<string | null>(null);
   let expanded = $state<boolean[]>([]);
   let openError = $state<string | null>(null);
+  // Numbers to drop an answer that a newer request (or another file) has replaced
+  let seq = 0;
+
+  async function load(id: string, f: FileChange) {
+    const mine = ++seq;
+    try {
+      const c = await api.getSubmoduleChange(id, f.path, f.old_path);
+      if (mine !== seq) return;
+      // The same files as shown: keep the ones that were opened or closed by hand
+      if (c.files.length !== change?.files.length) {
+        const total = c.files.reduce((n, file) => n + file.lines.length, 0);
+        expanded = c.files.map(() => total <= AUTO_EXPAND_LINES);
+      }
+      change = c;
+      error = null;
+    } catch (e) {
+      if (mine === seq && !change) error = String(e);
+    }
+  }
+
+  /**
+   * After a reload the submodule may have been checked out or fetched, or its branches and tags may
+   * have moved. What is shown stays until the answer is here.
+   */
+  export function refresh(): void {
+    void load(oid, file);
+  }
 
   $effect(() => {
     const id = oid;
@@ -24,20 +52,9 @@
     change = null;
     error = null;
     openError = null;
-    let cancelled = false;
-    api
-      .getSubmoduleChange(id, f.path, f.old_path)
-      .then((c) => {
-        if (cancelled) return;
-        const total = c.files.reduce((n, file) => n + file.lines.length, 0);
-        expanded = c.files.map(() => total <= AUTO_EXPAND_LINES);
-        change = c;
-      })
-      .catch((e) => {
-        if (!cancelled) error = String(e);
-      });
+    untrack(() => void load(id, f));
     return () => {
-      cancelled = true;
+      seq++;
     };
   });
 

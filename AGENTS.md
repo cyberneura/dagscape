@@ -58,6 +58,16 @@ dagscape/
 All rows live in the Rust side (`AppState.session.graph`); the webview keeps at most 48 chunks
 (12k rows) in an LRU cache (`rowCache.ts`), so browsing the whole history does not accumulate it.
 
+## Reloading
+
+A reload (watcher or ⌘R) replaces the graph but not what is being read. `runReload` in `+page.svelte`
+looks up the selected commit and the current search hit by id in the new graph, then swaps everything
+in one step; `selectedOid` does not change, so `CommitDetail` keeps its file, scroll position and
+preview, and `refresh()` only asks again for what had failed (and for the submodule, whose refs move).
+Rust swaps its rows first, so in between an index means something else on each side: `RowCache.pause()`
+holds back fetches, `selectOid` / `runSearch` wait for `reloadSettled()`, and reloads run one at a
+time. Opening a repository (`applySummary`) resets everything, the search included.
+
 ## Tauri commands (`src-tauri/src/lib.rs`)
 
 - `open_repo(path, include_remotes)` → `RepoSummary` (also starts the `.git` watcher; `remotes`

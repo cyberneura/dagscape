@@ -11,6 +11,8 @@ export class RowCache {
   private pending = new Map<number, Promise<void>>();
   private lastUsed = new Map<number, number>();
   private clock = 0;
+  private paused: Promise<void> | null = null;
+  private retired = false;
 
   constructor(readonly total: number) {}
 
@@ -20,6 +22,34 @@ export class RowCache {
     const chunk = this.chunks.get(c);
     if (chunk) this.lastUsed.set(c, ++this.clock);
     return chunk?.[index % CHUNK];
+  }
+
+  /// Holds back fetches while a reload replaces the rows on the Rust side: an index asked for then
+  /// would be answered from the new graph. Rows already here stay readable. Returns the function
+  /// that lets the fetches go on.
+  pause(): () => void {
+    let resume = () => {};
+    this.paused = new Promise((resolve) => (resume = resolve));
+    return () => {
+      this.paused = null;
+      resume();
+    };
+  }
+
+  /// Resolves once the fetches started so far have been answered.
+  async settled(): Promise<void> {
+    await Promise.allSettled([...this.pending.values()]);
+  }
+
+  /// The rows have been replaced; fetches still held back are dropped.
+  retire(): void {
+    this.retired = true;
+  }
+
+  private async fetch(c: number): Promise<void> {
+    if (this.paused) await this.paused;
+    if (this.retired) return;
+    this.chunks.set(c, await api.getRows(c * CHUNK, (c + 1) * CHUNK));
   }
 
   /// Makes [start, end) available. Fetches nothing if it is already there.
@@ -32,14 +62,9 @@ export class RowCache {
       if (this.chunks.has(c)) continue;
       let p = this.pending.get(c);
       if (!p) {
-        p = api
-          .getRows(c * CHUNK, (c + 1) * CHUNK)
-          .then((rows) => {
-            this.chunks.set(c, rows);
-          })
-          .finally(() => {
-            this.pending.delete(c);
-          });
+        p = this.fetch(c).finally(() => {
+          this.pending.delete(c);
+        });
         this.pending.set(c, p);
       }
       waits.push(p);

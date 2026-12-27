@@ -151,9 +151,30 @@
   let selectedFile = $state<FileChange | null>(null);
   let diff = $state<FileDiff | null>(null);
   let diffError = $state<string | null>(null);
+  let filePreview = $state<FilePreview | undefined>();
+  let submoduleDetail = $state<SubmoduleDetail | undefined>();
+  // Bumped to fetch again without the commit or the file changing
+  let detailAttempt = $state(0);
+  let diffAttempt = $state(0);
+
+  /**
+   * Called after a reload that kept this commit. A commit does not change, so what is shown stays;
+   * only what could not be read (e.g. objects a fetch has brought in since) is asked for again.
+   * The submodule's branches and tags can move, so it looks for itself.
+   */
+  export function refresh(): void {
+    if (error || detail?.diff_error) {
+      detailAttempt++;
+      return;
+    }
+    if (diffError) diffAttempt++;
+    filePreview?.retryFailed();
+    submoduleDetail?.refresh();
+  }
 
   $effect(() => {
     const id = oid;
+    detailAttempt;
     detail = null;
     selectedFile = null;
     error = null;
@@ -177,6 +198,7 @@
   $effect(() => {
     const id = oid;
     const file = selectedFile;
+    diffAttempt;
     diff = null;
     diffError = null;
     if (!id || !file) return;
@@ -359,7 +381,7 @@
       <div class="selectable min-w-0 flex-1 overflow-auto font-mono text-xs leading-5">
         {#if selectedFile && !selectedFile.submodule}
           {#key selectedFile}
-            <FilePreview oid={detail.oid} file={selectedFile} {onjump} />
+            <FilePreview bind:this={filePreview} oid={detail.oid} file={selectedFile} {onjump} />
           {/key}
         {/if}
         {#if diffError}
@@ -393,7 +415,7 @@
         <!-- Below the two "Subproject commit" lines: what those two hashes are, and what lies between them. -->
         {#if selectedFile?.submodule}
           {#key selectedFile}
-            <SubmoduleDetail oid={detail.oid} file={selectedFile} />
+            <SubmoduleDetail bind:this={submoduleDetail} oid={detail.oid} file={selectedFile} />
           {/key}
         {/if}
       </div>
