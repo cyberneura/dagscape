@@ -28,6 +28,9 @@
   let query = $state("");
   let hits = $state<number[]>([]);
   let hitPos = $state(0);
+  // Commit id of the hit at hitPos, to find it again after a reload has moved the rows. null while
+  // it is not known (its row is still being fetched).
+  let hitOid: string | null = null;
   // Pane sizes, in px. Restored from the store once it is loaded; saved when a drag ends.
   let detailHeight = $state(320);
   let sidebarWidth = $state(224);
@@ -36,6 +39,7 @@
   let headerHeight = $state<number | null>(null);
   let showSidebar = $state(true);
   let list = $state<CommitList | undefined>();
+  let commitDetail = $state<CommitDetail | undefined>();
   let searchInput = $state<HTMLInputElement | undefined>();
   // Generation number to drop the older result when open / reload overlap
   let generation = 0;
@@ -46,6 +50,11 @@
   // Otherwise the reload finishes first and the summary is the old repository while the Rust
   // session is the new one
   let opening = false;
+  // The reload in progress. Rust swaps the rows before the webview does, so an index asked for in
+  // between would be read against the wrong rows; whatever looks one up waits for this first (it
+  // would wait for the session lock in Rust anyway)
+  let reloading: Promise<void> | null = null;
+  let reloadQueued = false;
 
   const hitSet = $derived(new Set(hits));
   const github = $derived(new GitHub(summary?.remotes ?? []));
@@ -57,14 +66,14 @@
         : "",
   );
 
+  /** Shows a newly opened repository; nothing of the previous one stays. */
   function applySummary(s: RepoSummary) {
     summary = s;
     cache = new RowCache(s.total);
     selected = null;
     selectedOid = null;
     selectedRefs = [];
-    hits = [];
-    hitPos = 0;
+    clearSearch();
   }
 
   async function rememberRecent(path: string) {
@@ -78,6 +87,13 @@
     await store?.set("recent", recent);
   }
 
+  async function showOpened(s: RepoSummary) {
+    applySummary(s);
+    await rememberRecent(s.path);
+    await getCurrentWindow().setTitle(`${s.name} — Dagscape`);
+    await selectOid(s.head?.oid ?? null, true);
+  }
+
   async function openRepo(path: string) {
     const gen = ++generation;
     loading = true;
@@ -86,13 +102,13 @@
     try {
       const s = await api.openRepo(path, includeRemotes);
       if (gen !== generation) return;
-      applySummary(s);
-      await rememberRecent(s.path);
-      await getCurrentWindow().setTitle(`${s.name} — Dagscape`);
-      await selectOid(s.head?.oid ?? null, true);
+      await showOpened(s);
     } catch (e) {
       if (gen !== generation) return;
       error = String(e);
+      opening = false;
+      // The repository on screen stays; catch up with what was ignored or dropped while opening
+      void reload();
       await forgetRecent(path);
     } finally {
       if (gen === generation) {
@@ -102,24 +118,97 @@
     }
   }
 
-  async function reload() {
+  /** Reloads run one at a time, so the rows on the Rust side and here are swapped in step. A
+   * request during a reload runs once more after it, however many come. */
+  function reload(): Promise<void> {
+    if (reloading && reloadQueued) return reloading;
+    reloadQueued = reloading !== null;
+    const run = (reloading ?? Promise.resolve())
+      .then(() => {
+        if (reloading === run) reloadQueued = false;
+        return runReload();
+      })
+      .finally(() => {
+        if (reloading === run) reloading = null;
+      });
+    reloading = run;
+    return run;
+  }
+
+  async function reloadSettled() {
+    while (reloading) await reloading;
+  }
+
+  /** Swaps in the new graph but keeps what is being read: the commit (so its detail, file and
+   * scroll position are left alone), the search hit and the list's scroll position. */
+  async function runReload() {
     if (!summary || opening) return;
     const gen = ++generation;
+    const oldCache = cache;
+    const resume = oldCache.pause();
+    let swapped = false;
     loading = true;
-    const keepOid = selectedOid;
-    const keepScroll = list?.getScrollTop() ?? 0;
-    const keepQuery = query.trim();
     try {
-      const s = await api.reloadRepo(includeRemotes);
+      // A fetch already sent could otherwise be answered after the swap
+      await oldCache.settled();
       if (gen !== generation) return;
-      applySummary(s);
-      await tick();
-      list?.setScrollTop(keepScroll);
-      if (keepOid) await selectOid(keepOid, false);
-      if (keepQuery) await runSearch(false);
+      const s = await api.reloadRepo(includeRemotes);
+      swapped = true;
+      if (gen !== generation) return;
+      if (s.path !== summary.path) {
+        // Two opens overlapped and the later one failed: Rust kept the earlier one, dropped here
+        void showOpened(s);
+        return;
+      }
+      const nextCache = new RowCache(s.total);
+      let found: number[] = [];
+      let foundFor = "";
+      // Look everything up before touching the state, so nothing is shown half-updated. The rows on
+      // screen stay clickable meanwhile, so look again if the user moved on.
+      for (;;) {
+        if (gen !== generation) return;
+        const oid = selectedOid;
+        const hit = hitOid;
+        const q = query.trim();
+        if (q !== foundFor) {
+          found = q ? await api.searchCommits(q) : [];
+          foundFor = q;
+        }
+        const index = oid ? await api.rowIndexOf(oid) : null;
+        const hitIndex = hit ? await api.rowIndexOf(hit) : null;
+        const pos = Math.max(0, hitIndex === null ? -1 : found.indexOf(hitIndex));
+        if (index !== null) await nextCache.ensure(index, index + 1);
+        if (found.length > 0) await nextCache.ensure(found[pos], found[pos] + 1);
+        if (gen !== generation) return;
+        if (oid !== selectedOid || hit !== hitOid || q !== query.trim()) continue;
+
+        const row = index === null ? null : nextCache.get(index);
+        const keepScroll = list?.getScrollTop() ?? 0;
+        const moved = index !== selected;
+        const wasVisible = selected !== null && (list?.isVisible(selected) ?? false);
+        summary = s;
+        cache = nextCache;
+        selected = index;
+        // null when the commit is gone (a rebase, or Remotes switched off): the detail closes
+        selectedOid = row?.oid ?? null;
+        selectedRefs = row?.refs ?? [];
+        hits = found;
+        hitPos = pos;
+        hitOid = found.length > 0 ? (nextCache.get(found[pos])?.oid ?? null) : null;
+        await tick();
+        list?.setScrollTop(keepScroll);
+        // New commits push the rows down. Follow the selection only if it was on screen, so that
+        // scrolling away from it is not undone
+        if (index !== null && moved && wasVisible) list?.ensureVisible(index);
+        commitDetail?.refresh();
+        return;
+      }
     } catch (e) {
       if (gen === generation) error = String(e);
     } finally {
+      // Even when the result was dropped, the old cache must not mix in rows of the new graph
+      if (swapped) oldCache.retire();
+      resume();
       if (gen === generation) loading = false;
     }
   }
@@ -145,8 +234,10 @@
     }
     list?.ensureVisible(index);
     const c = cache;
-    await c.ensure(index, index + 1);
-    if (c !== cache || seq !== selectSeq) return;
+    if (!c.get(index)) {
+      await c.ensure(index, index + 1);
+      if (c !== cache || seq !== selectSeq) return;
+    }
     const row = c.get(index);
     selectedOid = row?.oid ?? null;
     selectedRefs = row?.refs ?? [];
@@ -154,19 +245,35 @@
 
   async function selectOid(oid: string | null, center: boolean) {
     if (!oid) return;
+    const seq = ++selectSeq;
+    await reloadSettled();
+    const gen = generation;
     const index = await api.rowIndexOf(oid);
+    if (seq !== selectSeq) return;
+    // A reload started while asking, so the answer may be from either graph: ask again
+    if (gen !== generation) return selectOid(oid, center);
     if (index === null) return;
     if (center) list?.scrollToCenter(index);
     await selectIndex(index);
   }
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
-  function onQueryInput() {
+  function clearSearch() {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => runSearch(true), 200);
+    searchSeq++;
+    query = "";
+    hits = [];
+    hitPos = 0;
+    hitOid = null;
   }
 
-  async function runSearch(jump: boolean) {
+  function onQueryInput() {
+    clearTimeout(searchTimer);
+    hitOid = null;
+    searchTimer = setTimeout(runSearch, 200);
+  }
+
+  async function runSearch() {
     if (!summary) return;
     const seq = ++searchSeq;
     const q = query.trim();
@@ -175,22 +282,35 @@
       hitPos = 0;
       return;
     }
+    await reloadSettled();
+    if (seq !== searchSeq) return;
     const gen = generation;
     const found = await api.searchCommits(q);
-    if (gen !== generation || seq !== searchSeq) return;
-    hits = found;
-    hitPos = 0;
-    if (jump && found.length > 0) {
-      list?.scrollToCenter(found[0]);
-      await selectIndex(found[0]);
+    if (seq !== searchSeq) return;
+    if (gen !== generation) {
+      // A reload started while asking: search the new rows. Opening another repository drops it
+      if (reloading) await runSearch();
+      return;
     }
+    hits = found;
+    if (found.length > 0) goToHit(0);
+    else hitPos = 0;
   }
 
   function stepHit(delta: number) {
     if (hits.length === 0) return;
-    hitPos = (hitPos + delta + hits.length) % hits.length;
-    list?.scrollToCenter(hits[hitPos]);
-    selectIndex(hits[hitPos]);
+    goToHit((hitPos + delta + hits.length) % hits.length);
+  }
+
+  async function goToHit(pos: number) {
+    hitPos = pos;
+    const index = hits[pos];
+    list?.scrollToCenter(index);
+    void selectIndex(index);
+    // Not from the selection: another commit may be picked before this row is here
+    const c = cache;
+    await c.ensure(index, index + 1);
+    if (c === cache && hits[hitPos] === index) hitOid = c.get(index)?.oid ?? null;
   }
 
   function focusSearch() {
@@ -210,9 +330,7 @@
     if (inInput) {
       if (e.key === "Escape") {
         (target as HTMLElement).blur();
-        query = "";
-        hits = [];
-        searchSeq++;
+        clearSearch();
       } else if (e.key === "Enter") {
         e.preventDefault();
         stepHit(e.shiftKey ? -1 : 1);
@@ -478,6 +596,7 @@
         ></div>
         <div class="shrink-0 bg-white dark:bg-neutral-900" style="height:{detailHeight}px">
           <CommitDetail
+            bind:this={commitDetail}
             oid={selectedOid}
             refs={selectedRefs}
             {github}

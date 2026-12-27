@@ -75,7 +75,8 @@ GitHub.
 ## The graph follows your commits and checkouts
 
 When `.git/HEAD`, `packed-refs` or anything under `refs/` changes (you commit, check out, fetch or rebase in a
-terminal or another app), Dagscape reloads by itself. Dagscape only reads the repository; it never fetches,
+terminal or another app), Dagscape reloads by itself. The commit, file and line you were reading stay where they were,
+and so does your place in the search hits. Dagscape only reads the repository; it never fetches,
 pulls or pushes.
 
 ## Open a repository from the terminal

@@ -117,6 +117,13 @@
     }
   }
 
+  export function isVisible(index: number): boolean {
+    if (!scroller) return false;
+    const top = index * ROW_H;
+    const visibleH = scroller.clientHeight - HEADER_H;
+    return top + ROW_H > scroller.scrollTop && top < scroller.scrollTop + visibleH;
+  }
+
   export function scrollToCenter(index: number): void {
     if (!scroller) return;
     const visibleH = scroller.clientHeight - HEADER_H;

@@ -1,6 +1,6 @@
 {
   "name": "dagscape",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "description": "Dagscape - a branch graph browser for Git",
   "type": "module",
   "scripts": {
