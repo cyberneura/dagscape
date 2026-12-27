@@ -36,8 +36,9 @@ Website: https://www.cyberneura.com/app/dagscape
 - Sidebar with branches, remotes and tags; click to jump to that commit.
 - Search by subject, author, hash prefix or ref name, with Enter / Shift+Enter to step through hits.
 - Reloads automatically when `.git/HEAD`, `packed-refs` or anything under `refs/` changes.
-- Open a repository from the menu (⌘O), by dropping a folder onto the window, from the recent
-  list, or from the command line: `dagscape /path/to/repo`.
+- Open a repository from the menu (⌘O), by dropping a folder onto the window, from
+  **File → Open Recent**, or from the command line: `dagscape /path/to/repo`.
+  **File → Close Repository** goes back to the start screen, which lists the recent ones too.
 - **Dagscape → Check for Updates…** (**Help → Check for Updates…** on Windows) downloads and
   installs a new version and restarts. Dagscape never checks by itself.
 

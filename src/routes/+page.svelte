@@ -14,6 +14,8 @@
   import RefSidebar from "$lib/RefSidebar.svelte";
 
   const MAX_RECENT = 10;
+  // Menu event of an Open Recent item, followed by the path (recent.rs)
+  const RECENT_PREFIX = "open-recent:";
 
   let store: Store | null = null;
   let summary = $state<RepoSummary | null>(null);
@@ -43,6 +45,8 @@
   let searchInput = $state<HTMLInputElement | undefined>();
   // Generation number to drop the older result when open / reload overlap
   let generation = 0;
+  // Counts what applySummary has shown, to stop the rest of an open once it is replaced or closed
+  let showSeq = 0;
   // Numbers to drop stale results that come back late after quick successive selections / searches
   let selectSeq = 0;
   let searchSeq = 0;
@@ -55,6 +59,7 @@
   // would wait for the session lock in Rust anyway)
   let reloading: Promise<void> | null = null;
   let reloadQueued = false;
+  let closing: Promise<void> | null = null;
 
   const hitSet = $derived(new Set(hits));
   const github = $derived(new GitHub(summary?.remotes ?? []));
@@ -66,32 +71,86 @@
         : "",
   );
 
-  /** Shows a newly opened repository; nothing of the previous one stays. */
-  function applySummary(s: RepoSummary) {
+  /** Shows a newly opened repository, or the start screen; nothing of the previous one stays. */
+  function applySummary(s: RepoSummary | null): number {
     summary = s;
-    cache = new RowCache(s.total);
+    cache = new RowCache(s?.total ?? 0);
     selected = null;
     selectedOid = null;
     selectedRefs = [];
     clearSearch();
+    return ++showSeq;
+  }
+
+  // One write at a time, so that the last change is also the last one saved
+  let recentSaved: Promise<unknown> = Promise.resolve();
+  function saveRecent(paths: string[]): Promise<unknown> {
+    recent = paths;
+    recentSaved = recentSaved.then(() => store?.set("recent", paths)).catch((e) => (error = String(e)));
+    return recentSaved;
   }
 
   async function rememberRecent(path: string) {
-    recent = [path, ...recent.filter((p) => p !== path)].slice(0, MAX_RECENT);
-    await store?.set("recent", recent);
+    await saveRecent([path, ...recent.filter((p) => p !== path)].slice(0, MAX_RECENT));
   }
 
   async function forgetRecent(path: string) {
     if (!recent.includes(path)) return;
-    recent = recent.filter((p) => p !== path);
-    await store?.set("recent", recent);
+    await saveRecent(recent.filter((p) => p !== path));
   }
 
   async function showOpened(s: RepoSummary) {
-    applySummary(s);
+    const shown = applySummary(s);
     await rememberRecent(s.path);
+    if (shown !== showSeq) return;
     await getCurrentWindow().setTitle(`${s.name} — Dagscape`);
+    if (shown !== showSeq) return;
     await selectOid(s.head?.oid ?? null, true);
+  }
+
+  async function clearRecent() {
+    await saveRecent([]);
+  }
+
+  // The File menu follows the list and the open repository. One update at a time: two sent together
+  // may arrive in either order
+  let menuUpdate: Promise<void> = Promise.resolve();
+  // Derived, so that a reload (a new summary) does not rebuild the menu
+  const repoOpen = $derived(summary !== null);
+  $effect(() => {
+    const paths = $state.snapshot(recent);
+    const open = repoOpen;
+    menuUpdate = menuUpdate
+      .then(() => api.updateFileMenu(paths, open))
+      .catch((e) => console.error("Failed to update the File menu", e));
+  });
+
+  /** Back to the start screen. Also calls off an open or a reload in progress. */
+  async function closeRepo() {
+    if (!summary) return;
+    generation++;
+    opening = false;
+    loading = false;
+    error = null;
+    applySummary(null);
+    closing = api.closeRepo();
+    try {
+      await closing;
+      if (!summary) await getCurrentWindow().setTitle("Dagscape");
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  /**
+   * After an open that failed or whose result was dropped, Rust may have another repository open
+   * than the one shown (two opens overlapped), or changes were ignored meanwhile. Bring them back
+   * together: the reload shows what is open, and the start screen has nothing open.
+   */
+  function syncSession() {
+    if (opening) return;
+    if (summary) void reload();
+    else closing = api.closeRepo();
   }
 
   async function openRepo(path: string) {
@@ -100,15 +159,20 @@
     opening = true;
     error = null;
     try {
-      const s = await api.openRepo(path, includeRemotes);
+      // Sent together, the close could take effect after the open
+      await closing?.catch(() => {});
       if (gen !== generation) return;
+      const s = await api.openRepo(path, includeRemotes);
+      if (gen !== generation) {
+        syncSession();
+        return;
+      }
       await showOpened(s);
     } catch (e) {
       if (gen !== generation) return;
       error = String(e);
       opening = false;
-      // The repository on screen stays; catch up with what was ignored or dropped while opening
-      void reload();
+      syncSession();
       await forgetRecent(path);
     } finally {
       if (gen === generation) {
@@ -322,6 +386,9 @@
     if (id === "open-repo") chooseRepo();
     else if (id === "reload-repo") reload();
     else if (id === "find") focusSearch();
+    else if (id === "close-repo") closeRepo();
+    else if (id === "clear-recent") clearRecent();
+    else if (id.startsWith(RECENT_PREFIX)) openRepo(id.slice(RECENT_PREFIX.length));
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -455,7 +522,6 @@
     (async () => {
       store = await loadStore("settings.json");
       includeRemotes = (await store.get<boolean>("includeRemotes")) ?? true;
-      recent = (await store.get<string[]>("recent")) ?? [];
       detailHeight = (await store.get<number>("detailHeight")) ?? detailHeight;
       sidebarWidth = (await store.get<number>("sidebarWidth")) ?? sidebarWidth;
       fileListWidth = (await store.get<number>("fileListWidth")) ?? fileListWidth;
@@ -468,6 +534,8 @@
           if (e.payload.type === "drop" && e.payload.paths[0]) openRepo(e.payload.paths[0]);
         }),
       );
+      // After the listeners: it fills File > Open Recent, whose items need them
+      recent = ((await store.get<string[]>("recent")) ?? []).slice(0, MAX_RECENT);
       if (disposed) return;
       const initial = await api.initialPath();
       if (initial) await openRepo(initial);

@@ -5,6 +5,7 @@ mod graph;
 mod notices_tests;
 #[cfg(target_os = "macos")]
 mod quit;
+mod recent;
 mod repo;
 mod update;
 mod watcher;
@@ -99,7 +100,7 @@ async fn open_repo(
     let ticket = state.open_ticket.fetch_add(1, Ordering::SeqCst) + 1;
     let repository = repo::open(Path::new(&path))?;
     let graph = repo::load_graph(&repository, include_remotes)?;
-    let watcher = watcher::watch(&repository, app)?;
+    let watcher = watcher::watch(&repository, move || app.emit(watcher::EVENT, ()).is_ok())?;
     let summary = summarize(&repository, &graph, include_remotes, started);
     let mut guard = lock_session(&state);
     if ticket < state.installed_ticket.load(Ordering::SeqCst) {
@@ -131,8 +132,23 @@ async fn reload_repo(
 
 #[tauri::command]
 async fn close_repo(state: State<'_, AppState>) -> Result<(), String> {
-    *lock_session(&state) = None;
+    // Takes a ticket like open_repo, so an open still loading does not come back after the close
+    let ticket = state.open_ticket.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut guard = lock_session(&state);
+    if ticket < state.installed_ticket.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    state.installed_ticket.store(ticket, Ordering::SeqCst);
+    // The watcher goes with the session, so the closed repository sends no more events
+    *guard = None;
     Ok(())
+}
+
+/// Brings File > Open Recent and Close Repository in line with the frontend, which owns the recent
+/// list (settings.json)
+#[tauri::command]
+async fn update_file_menu(app: AppHandle, recent: Vec<String>, repo_open: bool) -> Result<(), String> {
+    recent::update_menu(&app, &recent, repo_open).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -403,13 +419,14 @@ const MENU_OPEN: &str = "open-repo";
 const MENU_RELOAD: &str = "reload-repo";
 const MENU_FIND: &str = "find";
 
-/// Adds Open / Reload / Find to the default menu's File, creating File first on platforms without
+/// Adds Open / Open Recent / Close / Reload / Find to the default menu's File, creating File first on platforms without
 /// one. Third-Party Licenses and Check for Updates…, in that order, go right below About in the app
 /// menu on macOS, after About in Help elsewhere.
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Repository…", true, Some("CmdOrCtrl+O"))?;
     let reload = MenuItem::with_id(app, MENU_RELOAD, "Reload", true, Some("CmdOrCtrl+R"))?;
     let find = MenuItem::with_id(app, MENU_FIND, "Find…", true, Some("CmdOrCtrl+F"))?;
+    let (open_recent, close) = recent::menu_items(app)?;
 
     let menu = Menu::default(app)?;
     let file = menu
@@ -419,12 +436,10 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .find(|submenu| submenu.text().map(|t| t == "File").unwrap_or(false));
     match file {
         Some(file) => {
-            file.insert(&open, 0)?;
-            file.insert(&reload, 1)?;
-            file.insert(&find, 2)?;
+            file.insert_items(&[&open, &open_recent, &close, &reload, &find], 0)?;
         }
         None => {
-            let file = Submenu::with_items(app, "File", true, &[&open, &reload, &find])?;
+            let file = Submenu::with_items(app, "File", true, &[&open, &open_recent, &close, &reload, &find])?;
             menu.insert(&file, 0)?;
         }
     }
@@ -497,7 +512,7 @@ pub fn run() {
         .menu(build_menu)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
-            if matches!(id, MENU_OPEN | MENU_RELOAD | MENU_FIND) {
+            if matches!(id, MENU_OPEN | MENU_RELOAD | MENU_FIND) || recent::is_menu_id(id) {
                 let _ = app.emit("menu", id.to_string());
             } else if id == update::MENU_ID {
                 update::check(app);
@@ -532,6 +547,7 @@ pub fn run() {
             open_repo,
             reload_repo,
             close_repo,
+            update_file_menu,
             get_rows,
             get_commit,
             get_file_diff,
