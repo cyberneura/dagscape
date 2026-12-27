@@ -86,6 +86,15 @@ export interface FileChange {
   submodule: boolean;
 }
 
+/** The commit another one is compared with. */
+export interface CompareBase {
+  oid: string;
+  short: string;
+  summary: string;
+  /** null when the commit cannot be read (a parent past the edge of a shallow clone). */
+  time: number | null;
+}
+
 export interface CommitDetail {
   oid: string;
   short: string;
@@ -93,6 +102,8 @@ export interface CommitDetail {
   author: Signature;
   committer: Signature;
   message: string;
+  /** null for the usual diff against the first parent. */
+  base: CompareBase | null;
   files: FileChange[];
   diff_error: string | null;
 }
@@ -201,14 +212,15 @@ export const api = {
   updateFileMenu: (recent: string[], repoOpen: boolean) =>
     invoke<void>("update_file_menu", { recent, repoOpen }),
   getRows: (start: number, end: number) => invoke<Row[]>("get_rows", { start, end }),
-  getCommit: (oid: string) => invoke<CommitDetail>("get_commit", { oid }),
-  getFileDiff: (oid: string, path: string, oldPath: string | null) =>
-    invoke<FileDiff>("get_file_diff", { oid, path, oldPath }),
+  /** `base`: the commit to compare with instead of the first parent, here and below. */
+  getCommit: (oid: string, base: string | null) => invoke<CommitDetail>("get_commit", { oid, base }),
+  getFileDiff: (oid: string, path: string, oldPath: string | null, base: string | null) =>
+    invoke<FileDiff>("get_file_diff", { oid, path, oldPath, base }),
   getFileInfo: (oid: string, path: string, oldPath: string | null) =>
     invoke<FileInfo>("get_file_info", { oid, path, oldPath }),
   /** Raw bytes (an ArrayBuffer over IPC, not a JSON array). */
-  getBlob: (oid: string, path: string, oldPath: string | null, side: BlobSideName) =>
-    invoke<ArrayBuffer>("get_blob", { oid, path, oldPath, side }),
+  getBlob: (oid: string, path: string, oldPath: string | null, base: string | null, side: BlobSideName) =>
+    invoke<ArrayBuffer>("get_blob", { oid, path, oldPath, base, side }),
   getSubmoduleChange: (oid: string, path: string, oldPath: string | null) =>
     invoke<SubmoduleChange>("get_submodule_change", { oid, path, oldPath }),
   /** Starts another Dagscape process on the submodule that commit `oid` moved at `path`. */

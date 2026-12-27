@@ -22,6 +22,7 @@ dagscape/
 │       ├── rowCache.ts            # Chunked (256 rows) cache of commit rows fetched over IPC
 │       ├── graph.ts               # Canvas drawing of lanes (ROW_H, LANE_W, palette)
 │       ├── github.ts              # GitHub URLs for refs / commits / files / diffs; native context menu
+│       ├── compare.ts             # Context menu items to mark a compare base and compare with it
 │       ├── CommitList.svelte      # Virtual scroller + Canvas overlay for the graph
 │       ├── CommitDetail.svelte    # Commit header, file list, unified diff
 │       ├── FilePreview.svelte     # Above the diff: size, added / modified dates, media preview
@@ -72,6 +73,14 @@ time. Opening a repository (`applySummary`) resets everything, the search includ
 Two opens can overlap (Open Recent is one click away), and Rust keeps the last one that succeeded:
 `syncSession()` brings the screen and the session back together when a result was dropped.
 
+## Comparing two commits
+
+`+page.svelte` holds `compareBase` (the marked commit) and `comparing` (the detail shows base →
+selected commit). `selectIndex` sets both together with `selectedOid`, so the detail fetches once and
+any other selection ends the comparison. A reload keeps it by id like the selection, and ends it when
+the base is gone. What is defined against the first parent (`FilePreview`'s sizes and dates,
+`SubmoduleDetail`) is hidden while comparing.
+
 ## Tauri commands (`src-tauri/src/lib.rs`)
 
 - `open_repo(path, include_remotes)` → `RepoSummary` (also starts the `.git` watcher; `remotes`
@@ -81,14 +90,16 @@ Two opens can overlap (Open Recent is one click away), and Rust keeps the last o
 - `update_file_menu(recent, repo_open)` → rebuilds File > Open Recent and enables Close Repository.
   The frontend owns the list (`recent` in `settings.json`) and calls this from one `$effect`
 - `get_rows(start, end)` → `Row[]`
-- `get_commit(oid)` → `CommitDetail` (diff against the first parent, renames detected)
-- `get_file_diff(oid, path, old_path?)` → `FileDiff` (capped at 50k lines)
+- `get_commit(oid, base?)` → `CommitDetail` (diff against the first parent, renames detected). With
+  `base`, here and in `get_file_diff` / `get_blob`, the other side is that commit instead: the direct
+  diff of the two trees (`repo::base_tree`), not from the merge base
+- `get_file_diff(oid, path, old_path?, base?)` → `FileDiff` (capped at 50k lines)
 - `get_file_info(oid, path, old_path?)` → `FileInfo` (blob sizes on both sides, the commit that
   first added the path, this commit). The history walk opens its own `Repository` on a blocking
   thread so it does not hold the session lock; it follows only commits that have the path and
   gives up (`added: null`) after 100k commits
-- `get_blob(oid, path, old_path?, side)` → raw bytes as an `ArrayBuffer` (`tauri::ipc::Response`),
-  `side` = `new` (this commit) or `old` (first parent), capped at 64 MiB. The front wraps them in a
+- `get_blob(oid, path, old_path?, base?, side)` → raw bytes as an `ArrayBuffer` (`tauri::ipc::Response`),
+  `side` = `new` (this commit) or `old` (`base`, else the first parent), capped at 64 MiB. The front wraps them in a
   Blob URL with the MIME type from `filePreview.ts` and shows images (before / after), video,
   audio and PDF; SVG goes through `<img>` so its scripts do not run
 - `get_submodule_change(oid, path, old_path?)` → `SubmoduleChange` for a file whose `FileChange.submodule`

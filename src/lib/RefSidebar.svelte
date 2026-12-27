@@ -1,14 +1,16 @@
 <script lang="ts">
   import type { RefInfo } from "./api";
-  import { showLinkMenu, type GitHub } from "./github";
+  import { compareItems, type Compare } from "./compare";
+  import { showContextMenu, type GitHub } from "./github";
 
   interface Props {
     refs: RefInfo[];
     activeOid: string | null;
     github: GitHub;
+    compare: Compare;
     onjump: (oid: string) => void;
   }
-  let { refs, activeOid, github, onjump }: Props = $props();
+  let { refs, activeOid, github, compare, onjump }: Props = $props();
 
   const branches = $derived(refs.filter((r) => r.kind === "branch"));
   const tags = $derived(
@@ -17,6 +19,10 @@
       .slice()
       .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true })),
   );
+  // The groups of remotes drop "origin/" from the name
+  function refLabel(r: RefInfo): string {
+    return r.kind === "remote" ? r.full_name.replace(/^refs\/remotes\//, "") : r.name;
+  }
   const remotes = $derived.by(() => {
     const groups = new Map<string, RefInfo[]>();
     for (const r of refs) {
@@ -46,7 +52,11 @@
           : 'hover:bg-neutral-500/10'} {r.is_head ? 'font-bold' : ''}"
         title={r.full_name}
         onclick={() => onjump(r.oid)}
-        oncontextmenu={(e) => showLinkMenu(e, [{ text: "Open on GitHub", url: github.refUrl(r, r.oid) }])}
+        oncontextmenu={(e) => showContextMenu(
+            e,
+            [{ text: "Open on GitHub", url: github.refUrl(r, r.oid) }],
+            compareItems(compare, r.oid, refLabel(r)),
+          )}
       >
         <span class="truncate">{r.name}</span>
       </button>

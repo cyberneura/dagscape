@@ -3,7 +3,8 @@
   import type { RowCache } from "./rowCache";
   import { HEADER_H, MIN_GRAPH_W, ROW_H, TARGET_GRAPH_W, drawGraph, graphWidth, laneWidth } from "./graph";
   import { formatDate } from "./format";
-  import { showLinkMenu, type GitHub } from "./github";
+  import { compareItems, type Compare } from "./compare";
+  import { showContextMenu, type GitHub } from "./github";
 
   interface Props {
     cache: RowCache;
@@ -12,9 +13,10 @@
     hits: Set<number>;
     headOid: string | null;
     github: GitHub;
+    compare: Compare;
     onselect: (index: number) => void;
   }
-  let { cache, maxLanes, selected, hits, headOid, github, onselect }: Props = $props();
+  let { cache, maxLanes, selected, hits, headOid, github, compare, onselect }: Props = $props();
 
   let scroller = $state<HTMLDivElement | undefined>();
   let canvas = $state<HTMLCanvasElement | undefined>();
@@ -221,22 +223,37 @@
           tabindex="-1"
           onclick={() => onselect(i)}
           oncontextmenu={(e) => {
-            if (row) showLinkMenu(e, [{ text: "Open Commit on GitHub", url: github.commitUrl(row.oid) }]);
+            if (row)
+              showContextMenu(
+                e,
+                [{ text: "Open Commit on GitHub", url: github.commitUrl(row.oid) }],
+                compareItems(compare, row.oid, row.short),
+              );
           }}
         >
           <div class="shrink-0" style="width:{graphW}px"></div>
           {#if row}
             <div class="flex min-w-0 flex-1 items-center gap-1 pr-2">
+              {#if row.oid === compare.base?.oid}
+                <span
+                  class="chip shrink-0 border border-dashed border-fuchsia-500 text-fuchsia-600 dark:text-fuchsia-400"
+                  title="Right-click another commit to compare it with this one">Compare base</span
+                >
+              {/if}
               {#each row.refs as ref (ref.kind + ref.name)}
                 <span
                   class="chip {chipClass(ref)}"
                   title={ref.name}
                   role="note"
                   oncontextmenu={(e) =>
-                    showLinkMenu(e, [
-                      { text: `Open ${ref.name} on GitHub`, url: github.refUrl(ref, row.oid) },
-                      { text: "Open Commit on GitHub", url: github.commitUrl(row.oid) },
-                    ])}>{ref.name}</span
+                    showContextMenu(
+                      e,
+                      [
+                        { text: `Open ${ref.name} on GitHub`, url: github.refUrl(ref, row.oid) },
+                        { text: "Open Commit on GitHub", url: github.commitUrl(row.oid) },
+                      ],
+                      compareItems(compare, row.oid, ref.name),
+                    )}>{ref.name}</span
                 >
               {/each}
               <span class="truncate">{row.summary}</span>
